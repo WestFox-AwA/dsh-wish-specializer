@@ -1,6 +1,6 @@
 # Wish Specializer
 
-**v0.9.3** · DSH Web plugin · package `@dsh-external/dsh-wish-specializer`
+**v0.9.4** · DSH Web plugin · package `@dsh-external/dsh-wish-specializer`
 
 [中文](README.md) ｜ **English**
 
@@ -83,7 +83,7 @@ Tiers widen "how much / how many questions", **never your decision rights**.
 The only source is the **Release asset** (`.tgz`) in this repository.
 
 ```powershell
-$v = '0.9.3'; $d = "$env:USERPROFILE\Downloads"
+$v = '0.9.4'; $d = "$env:USERPROFILE\Downloads"
 Invoke-WebRequest "https://github.com/WestFox-AwA/dsh-wish-specializer/releases/download/v$v/dsh-external-dsh-wish-specializer-$v.tgz" -OutFile "$d\dsh-external-dsh-wish-specializer-$v.tgz"
 Invoke-WebRequest "https://github.com/WestFox-AwA/dsh-wish-specializer/releases/download/v$v/SHA256SUMS-$v.txt" -OutFile "$d\SHA256SUMS-$v.txt"
 Get-Content "$d\SHA256SUMS-$v.txt"     # compare sha256 with the tgz you downloaded
@@ -109,9 +109,9 @@ dsh --profile po061
 
 ## Version and evidence
 
-- Current: **v0.9.3**; previous stable: v0.9.2
+- Current: **v0.9.4**; previous stable: v0.9.3
 - All suites: `node po06/scripts/run-suites.mjs`; release gate: `node po06/scripts/check-release.mjs`
-- Compatibility: requires `DSH 0.2.2-rc.1` or later; this popup fix targets Desktop `DSH 0.2.2-rc.5`
+- Compatibility: requires `DSH 0.2.2-rc.1` or later; this preset fix was checked on Desktop `DSH 0.2.2-rc.5`
 - Author: 啃轮胎的西狐 · QQ group **1121399051** (announcements / install help)
 
 ## License

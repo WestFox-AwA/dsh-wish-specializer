@@ -2,6 +2,11 @@
 
 本项目版本号遵循 `0.x` 阶段的语义化：`0.<minor>.<patch>`；预发布版本带 `-beta.N` 后缀（面板中显示为 `0.3.0beta1`）。
 
+## 0.9.4（修复 Wish 预设加载）
+
+- 移除 Wish 预设在发布补丁和独立片段里对宿主未导出的 `@deepseek-ai/dsh-tool-subagent-control/list-agents` 的重复引用，修复 DSH 桌面端打开预设时的 `ERR_PACKAGE_PATH_NOT_EXPORTED`（[#55](https://github.com/WestFox-AwA/dsh-wish-specializer/issues/55)）。原有根入口照常注册 `list_agents`。
+- 感谢 [xiangyu0](https://github.com/xiangyu0) 的复现与修复（[PR #54](https://github.com/WestFox-AwA/dsh-wish-specializer/pull/54)）。新增回归检查，确保两份配置都只挂载根入口。
+
 ## 0.9.3（优化弹窗跟随对话区）
 
 - 修复 DSH 0.2.2 桌面端的优化／审阅弹窗越界（[#50](https://github.com/WestFox-AwA/dsh-wish-specializer/issues/50)、[#51](https://github.com/WestFox-AwA/dsh-wish-specializer/issues/51)）。左右跟随会话行宽把手内缘，上方不盖住「对话／轨迹」分界线，下方不盖住输入框。

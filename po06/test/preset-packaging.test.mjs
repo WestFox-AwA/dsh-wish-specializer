@@ -63,6 +63,15 @@ test('po06/package.json 导出 ./check（issue #41：预设声明了它，缺导
   assert.ok(root.exports && root.exports['./check'], '根薄壳也必须导出 ./check')
 })
 
+test('Wish 预设只通过宿主根入口注册子智能体控制工具（issue #55）', () => {
+  for (const rel of ['po06/cordis.patch.yml', 'po06/presets/wish.patch.yml']) {
+    const text = readFileSync(join(ROOT, rel), 'utf8')
+    const entries = [...text.matchAll(/^\s*- id: ([\w-]+)\r?\n[ \t]+name: ['"]?(@deepseek-ai\/dsh-tool-subagent-control[^'"\s]*)/gm)]
+      .map(([, id, name]) => [id, name])
+    assert.deepEqual(entries, [['tool-subagent-control', '@deepseek-ai/dsh-tool-subagent-control']], rel)
+  }
+})
+
 test('发布包声明 DSH 兼容下限并与根薄壳同步', () => {
   const pkg = JSON.parse(readFileSync(join(ROOT, 'po06', 'package.json'), 'utf8'))
   const root = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'))
