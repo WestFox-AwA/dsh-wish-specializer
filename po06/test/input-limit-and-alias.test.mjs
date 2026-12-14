@@ -39,6 +39,13 @@ test('中文别名 意图（字符串）被归一化，关系按 uncertain 处�
   assert.equal(parsed.optimizer.intent.relation, 'uncertain', '没说清关系时如实记 uncertain')
 })
 
+test('中文别名 意图 也能拿到顶层 relation（review 实测的纯 bug）', () => {
+  const parsed = parseOptimizerValue({ 意图: '继续', relation: 'continue', add: ['x'], scaffold: [], ask: [] })
+  assert.equal(parsed.ok, true)
+  assert.equal(parsed.optimizer.intent.text, '继续')
+  assert.equal(parsed.optimizer.intent.relation, 'continue', '顶层 relation 必须被认，不能退成 uncertain')
+})
+
 test('英文 intent 键仍然优先，不受中文别名影响', () => {
   const parsed = parseOptimizerValue({ intent: { text: 'English', relation: 'new' }, 意图: { text: '中文', relation: 'continue' }, add: [], scaffold: [], ask: [] })
   assert.equal(parsed.ok, true)

@@ -132,7 +132,11 @@ export function normalizeOptimizerValue(value) {
   // `意图` 有时是**字符串**（模型把「意图」写成一句话）。这不是错误：意图本来就
   // 是一句话，`relation` 缺失时按 `uncertain` 处理（调用方据此知道「模型没说清」）。
   if (typeof normalized.intent === 'string' && normalized.intent.trim()) {
-    normalized.intent = { text: normalized.intent.trim(), relation: 'uncertain' }
+    // 顶层 `relation` 也要认（review 实测：`{意图:'继续',relation:'continue'}` 之前
+    // 会退成 `uncertain`，而英文键 `{intent:'continue',relation:'continue'}` 是
+    // `continue` —— 同一个模型、同一份产出，键名不同结果不同 ⇒ 纯 bug）。
+    const topRelation = typeof value.relation === 'string' ? value.relation : undefined
+    normalized.intent = { text: normalized.intent.trim(), relation: topRelation }
     warnings.push('intent: string intent normalized with uncertain relation')
   }
   if (Object.hasOwn(value, 'intent')) normalized.intent = value.intent && typeof value.intent === 'object' && !Array.isArray(value.intent)
@@ -141,6 +145,12 @@ export function normalizeOptimizerValue(value) {
   if (typeof value.intent === 'string' && value.intent.trim()) {
     normalized.intent = { text: value.intent.trim(), relation: value.relation }
     warnings.push('string intent normalized with top-level relation')
+  }
+  // 中文别名 + **顶层 relation**：`{意图:'继续', relation:'continue'}`
+  if (!Object.hasOwn(value, 'intent') && Object.hasOwn(value, '意图')
+    && typeof value.意图 === 'string' && value.意图.trim() && typeof value.relation === 'string') {
+    normalized.intent = { text: value.意图.trim(), relation: value.relation }
+    warnings.push('intent: Chinese alias 意图 normalized with top-level relation')
   }
   for (const field of ADVICE_FIELDS) {
     const supplied = value[field]

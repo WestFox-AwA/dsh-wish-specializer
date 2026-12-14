@@ -159,6 +159,23 @@ t('协议文本里的 posix 调用被等价映射到 run 并真的执行', async
   ok(r.trace.some((x) => x.tool === 'posix' && x.ok === true), 'posix 调用必须真的执行成功（不能被拒）')
 })
 
+// ⚠ 反向守卫（review 发现的 blocker）：**合法答案里引用了 DSML 标记**时，
+// 绝不能把它误判成「不可解析协议文本」——本插件讲的就是工具协议，模型解释协议时
+// 几乎必然引用这类标记。误判 = 修掉一种吞输出、引入另一种更容易命中的吞输出。
+t('合法答案里引用 DSML 标记时按答案处理，不被误判成协议文本', async () => {
+  const root = tmpRoot()
+  const legit = JSON.stringify({
+    intent: { text: 'Explain the tool protocol', relation: 'new' },
+    add: ['Wrap comments with a <DSML note> marker.'],
+    scaffold: [], ask: [],
+  })
+  const llm = stubLlm([[textDelta(legit), usageChunk(7), finish()]])
+  const r = await runReadOnlyToolLoop({ llm, cfg: { provider: 'p', model: 'm' }, system: 'S', messages: [], root, count: 2 })
+  eq(r.ok, true, '合法答案必须被接受：' + JSON.stringify({ error: r.error }))
+  eq(r.error, null, '不该有 error')
+  eq(r.text, legit, '答案必须原样返回')
+})
+
 await Promise.all(pending)
 console.log(JSON.stringify({
   suite: 'po06-protocol-text-recovery', phase: 'P10',

@@ -40,6 +40,7 @@
 import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs'
 import { isAbsolute, join, relative, resolve } from 'node:path'
 import { toolResultShape, loadLlmLib } from './llm-lib.js'
+import { extractJson } from './interpreter.js'
 import { createHash } from 'node:crypto'
 import { readBounded } from './advisor-materials.js'
 import { runPosix, SUPPORTED_COMMANDS, SUPPORTED_OPERATORS } from './posix.js'
@@ -67,6 +68,20 @@ export const LOOP_DEFAULT_ROUNDS = 3
 export const LOOP_HARD_MAX_ROUNDS = 6
 /** 工具循环总时限：默认 60 秒（见文件头分歧 ②）。 */
 export const LOOP_BUDGET_MS = 60000
+
+/**
+ * **单轮**最多执行多少个工具调用。
+ *
+ * 为什么要有（2026-12-14 review）：模型一轮里可以给出**任意多个**调用，而每个调用
+ * 都会真的执行（读文件、跑命令）并把结果回灌进上下文。review 实测：count=6、每轮
+ * 300 个 invoke ⇒ 8 次模型调用 + 2100 次工具执行；单轮 2000 个 glob ⇒ 3.8 秒 +
+ * 1.67 MB 回灌 —— **下一轮模型输入没有上界**，这是一条无界开销路径。
+ *
+ * 口径：真实模型一轮最多问十几个；给到 40 条仍有充裕余量，而 2100 次那种形状
+ * 一眼就是异常（模型在**罗列**而不是在查证）。超出的部分**如实丢弃并记账**，
+ * 不静默少做（那会让人以为「工具说没有」）。
+ */
+export const LOOP_MAX_CALLS_PER_ROUND = 40
 
 /**
  * 工具调用**协议文本**的识别（模型把调用写成了正文，而不是发成结构化调用）。
@@ -222,7 +237,7 @@ export const TOOL_SCHEMAS = Object.freeze([
  * ⚠ 只能放在 `TOOL_SCHEMAS` **之后**声明：在模块顶层引用它会撞上暂时性死区
  * （`Cannot access 'TOOL_SCHEMAS' before initialization`）。
  */
-export const TOOL_PROTOCOL_NAMES = Object.freeze([
+const TOOL_PROTOCOL_NAMES = Object.freeze([
   ...TOOL_SCHEMAS.map((t) => t.name),
   'posix',
 ])
@@ -703,10 +718,14 @@ export async function runReadOnlyToolLoop(opts) {
     // 这里把协议文本**还原成结构化调用**，让它走正常的「执行 → 回灌 → 再问一轮」
     // 路径：模型会因此拿到真实证据，而不是把「请求」当「回答」交差。
     const protocolCalls = calls.length === 0 && r.text ? parseToolProtocol(r.text) : []
-    // 看起来像协议文本、但**一个调用都解析不出来**（伪 DSML）：这不是模型的答案，
-    // 也不该被当成答案交出去。如实报一个可归因的错，让上层给用户一句能看懂的话。
+    // ⚠ 但**先确认它不是一份合法答案**：本插件讲的就是工具协议，模型解释协议时
+    // 几乎必然引用这类标记（`<DSML note>` 之类）。若把「引用了标记的合法 JSON」
+    // 判成不可解析协议文本，就是**修掉一种吞输出、引入另一种更容易命中的吞输出**
+    // （review 实测：答案 add 里写「用 <DSML note> 这样的标记包住注释。」就被误判）。
+    // ⇒ 判定顺序：**能解析成 JSON 就以答案为准**；解析不出 JSON 才走协议文本分支。
+    const textLooksLikeJson = r.text ? extractJson(r.text).ok : false
     const protocolUnparsable = calls.length === 0 && protocolCalls.length === 0
-      && r.text ? looksLikeToolProtocol(r.text) : false
+      && r.text && !textLooksLikeJson ? looksLikeToolProtocol(r.text) : false
     // 回收发生时**不单独占一条 trace**：trace 的每一条都代表一次真实执行的工具调用，
     // 多插一条会让「工具 N 次」与实际调用数对不上。改成在真实那条上打标记。
     const protocolRecoveredThisRound = protocolCalls.length > 0
@@ -737,9 +756,18 @@ export async function runReadOnlyToolLoop(opts) {
       break
     }
     const effectiveCalls = calls.length ? calls : protocolCalls
-    messages.push(assistantToolCallMessage(effectiveCalls, cfg.provider, cfg.model, llmMod, r))
+    // 单轮调用条数**有闸**：模型一轮给出几百个调用时，那不是查证而是在罗列；
+    // 全部执行会把下一轮的上下文灌爆（review 实测 1.67 MB）。超出的部分如实丢弃，
+    // 并在台账里留下「丢了几条」——不许静默少做。
+    const droppedCalls = Math.max(0, effectiveCalls.length - LOOP_MAX_CALLS_PER_ROUND)
+    const runCalls = droppedCalls ? effectiveCalls.slice(0, LOOP_MAX_CALLS_PER_ROUND) : effectiveCalls
+    if (droppedCalls) {
+      trace.push({ round, tool: '(call-cap)', ok: false, rejected: true,
+        droppedCalls, keptCalls: runCalls.length, totalCalls: effectiveCalls.length })
+    }
+    messages.push(assistantToolCallMessage(runCalls, cfg.provider, cfg.model, llmMod, r))
     const outputs = []
-    for (const call of effectiveCalls) {
+    for (const call of runCalls) {
       let args = {}
       try { args = JSON.parse(call.arguments || '{}') } catch { args = {} }
       const st = now()
@@ -761,7 +789,7 @@ export async function runReadOnlyToolLoop(opts) {
     if (signal?.aborted) { error = 'cancelled'; break }
     // ⚠ 必须传 `effectiveCalls`（协议路径下 `calls` 是空的）：传错的话工具结果**不会**
     // 回灌给模型 —— 模型拿不到刚查到的证据，这一轮照样产不出 JSON（= 修复目标失效）。
-    messages.push(...toolResultMessages(effectiveCalls, outputs, resultShape))
+    messages.push(...toolResultMessages(runCalls, outputs, resultShape))
     // 拒绝的是**这一条调用**，不是这次咨询：把拒绝理由回灌给模型，允许它下一轮换写法。
     // 以前一次拒绝就 `finalize`（整轮查证结束），于是习惯写 `… | head` 的模型（ollama ds41f）
     // 只要第一条命令被拒，顾问就再也读不到东西——表现就是"顾问用不了这个模型"。
