@@ -436,6 +436,18 @@ function holdBridgeRead(sessionId) {
       if (raw === 'pipeline-version-mismatch') return L('许愿特化器后端与界面版本不匹配。请使用配套版本重启 DSH 并刷新界面；原文已保留，仍可普通发送。', 'Wish Specializer backend/UI version mismatch. Restart DSH with matching versions and reload the UI; your original text is preserved and ordinary send is available.')
       if (raw === 'backup-unusable') return L('旧配置的备份不可用，这次没有写入', 'Backup of the old config was unusable, so nothing was written')
       if (raw === 'readback-unparsable') return L('写进去的设置读不回来，已中止', 'Written settings could not be read back; aborted')
+      // ── 优化层失败的可读说法（2026-12-14 真机）─────────────────────
+      // 原先这些码**原样冒到界面上**（`no JSON object found`），用户既看不懂、
+      // 也不知道该怎么做。每条都给一句「发生了什么 + 原文还在」的话。
+      if (raw === 'no JSON object found' || raw === 'NO_JSON') return L('这一轮没能生成建议（模型没有按约定的 JSON 格式回答）。你的原话已保留，可以直接按原文发送，或重试一次。', 'This round produced no suggestions (the model did not answer in the expected JSON shape). Your original text is preserved — send it as-is or retry.')
+      if (raw === 'BAD_JSON' || raw.startsWith('Unexpected token')) return L('这一轮没能生成建议（模型返回的内容不是合法 JSON）。你的原话已保留，可以直接按原文发送，或重试一次。', 'This round produced no suggestions (the model returned malformed JSON). Your original text is preserved — send it as-is or retry.')
+      if (raw === 'optimizer-protocol-text-after-finalization') return L('这一轮没能生成建议（模型一直在请求查证、没有给出结论）。你的原话已保留，可以直接按原文发送，或重试一次。', 'This round produced no suggestions (the model kept requesting lookups instead of concluding). Your original text is preserved — send it as-is or retry.')
+      if (raw === 'intent.text must describe the current input') return L('这一轮没能生成建议（模型没有说明本轮意图）。你的原话已保留，可以直接按原文发送，或重试一次。', 'This round produced no suggestions (the model did not state the intent for this round). Your original text is preserved — send it as-is or retry.')
+      if (raw === 'advice was supplied but none of it has usable text or questions') return L('这一轮没能生成建议（模型给的内容不是可用的建议条目）。你的原话已保留，可以直接按原文发送，或重试一次。', 'This round produced no suggestions (the model returned no usable advice items). Your original text is preserved — send it as-is or retry.')
+      if (raw === 'optimizer-incomplete' || raw.startsWith('optimizer-incomplete:')) return L('这一轮没能生成建议（模型的回答没有正常结束）。你的原话已保留，可以直接按原文发送，或重试一次。', 'This round produced no suggestions (the model response did not finish normally). Your original text is preserved — send it as-is or retry.')
+      if (raw === 'tool-calls-after-finalization') return L('这一轮没能生成建议（模型在收尾阶段仍在请求查证）。你的原话已保留，可以直接按原文发送，或重试一次。', 'This round produced no suggestions (the model kept requesting lookups while finishing). Your original text is preserved — send it as-is or retry.')
+      if (raw === 'body-too-large') return L('这一轮内容太长，超出了本轮建议的处理上限，没有生成建议。你的原话已保留，可以直接按原文发送。', 'This round was too long to optimize, so no suggestions were produced. Your original text is preserved — send it as-is.')
+      if (raw === 'input-too-large') return L('这一轮内容太长，超出了本轮建议的处理上限，没有生成建议。你的原话已保留，可以直接按原文发送。', 'This round was too long to optimize, so no suggestions were produced. Your original text is preserved — send it as-is.')
       if (/^readback-mismatch:/.test(raw)) return L('写回校验不一致：' + briefly(raw.slice(17)), 'Read-back mismatch: ' + briefly(raw.slice(17)))
       if (/^write-failed:/.test(raw)) return L('写文件失败：' + briefly(raw.slice(13)), 'Write failed: ' + briefly(raw.slice(13)))
       return raw || L('未知原因', 'unknown reason')

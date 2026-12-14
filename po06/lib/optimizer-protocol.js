@@ -6,6 +6,23 @@ import { renderAskInstruction } from './ask-instruction.js'
 export const OPTIMIZER_PROTOCOL_VERSION = '3'
 export const OPTIMIZER_PROMPT_REVISION = 'scaffold-directions-1'
 export const OPTIMIZER_OUTPUT_BUDGET_TOKENS = 3000
+
+/**
+ * 输入侧上限：**用户原话**超过它就不再送进模型。
+ *
+ * 为什么要有（2026-12-14 真机）：原话很长时，解释层请求会被上游拒绝或超时，
+ * 而失败在界面上只显示一句笼统的报错——用户看不到「是内容太长」，只能以为插件坏了。
+ * 与其硬闯出一条不可读的错误，不如**明确降级**：跳过优化层、报一个可读原因，原话照发。
+ *
+ * 口径：原话 4 万字 + 会话上下文 2.4 万字（session-context.js 的预算）≈ 6.4 万字，
+ * 中文按 1 字 ≈ 1 token 算是 6.4 万～9 万 token，落在 128k 窗口内还有输出余量；
+ * 再长就该由用户自己决定要不要分批，而不是让优化层在超限边缘反复失败。
+ */
+export const OPTIMIZER_MAX_INPUT_CHARS = 40000
+/** 原话是否超过输入侧上限（纯函数，便于定点核对）。 */
+export function inputTooLarge(userText) {
+  return String(userText == null ? '' : userText).length > OPTIMIZER_MAX_INPUT_CHARS
+}
 export const ADVISOR_LOOP_REVISION = 'claim-contribution-delivery-1'
 export const OPTIMIZER_BASELINE_ROUNDS = Object.freeze([300,301,302,303,304,305])
 
@@ -104,6 +121,20 @@ export function normalizeOptimizerValue(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return { value, warnings: [], dropped: [] }
   const normalized = {}, warnings = [], dropped = [], sourceIds = {}
   if (value.version === OPTIMIZER_PROTOCOL_VERSION) normalized.version = value.version
+  // `意图` 是 `intent` 的中文别名（2026-12-13 真机）：中文提示词下的模型经常把
+  // 这个键写成中文，其余键（add/scaffold/ask）却完全正确。旧实现只认 `intent`，
+  // 于是整份产出被判不合格 ⇒ 这一轮的建议包消失（`parse-rejected`）。
+  // 只认**这一个**别名，不做泛化猜测——猜错的键名会造出模型没说过的话。
+  if (!Object.hasOwn(value, 'intent') && Object.hasOwn(value, '意图')) {
+    normalized.intent = value.意图
+    warnings.push('intent: Chinese alias 意图 normalized')
+  }
+  // `意图` 有时是**字符串**（模型把「意图」写成一句话）。这不是错误：意图本来就
+  // 是一句话，`relation` 缺失时按 `uncertain` 处理（调用方据此知道「模型没说清」）。
+  if (typeof normalized.intent === 'string' && normalized.intent.trim()) {
+    normalized.intent = { text: normalized.intent.trim(), relation: 'uncertain' }
+    warnings.push('intent: string intent normalized with uncertain relation')
+  }
   if (Object.hasOwn(value, 'intent')) normalized.intent = value.intent && typeof value.intent === 'object' && !Array.isArray(value.intent)
     ? { text: value.intent.text, relation: value.intent.relation } : value.intent
   if (typeof value.englishTask === 'string') normalized.englishTask = value.englishTask

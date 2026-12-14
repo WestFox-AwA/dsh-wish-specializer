@@ -1,0 +1,124 @@
+// 协议文本回收（2026-12-14 真机回归）：模型把工具调用**写成正文**而不是发成结构化调用时，
+// 旧实现把它当成「模型的最终产出」交出去 ⇒ 上层找不到 JSON ⇒ 这一轮的建议包整个消失。
+// 这组用例把真机失败原文（DSML 调用块）钉住：它必须被还原成结构化调用并跑完。
+import { mkdtempSync, writeFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, dirname } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { runReadOnlyToolLoop } from '../lib/read-tools.js'
+import { interpretViaLlm } from '../lib/index.js'
+import { handleUserInput } from '../lib/pipeline.js'
+import { looksLikeToolProtocol, parseToolProtocol } from '../lib/read-tools.js'
+
+// ⚠ 工具结果的**消息形状**由宿主 llm 模块决定；测试环境里解析不到真实安装树，
+// 必须指到夹具，否则循环会因为「形状不明」不造结果消息、悄悄收敛。
+const FIXTURE_LLM = join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'llm-lib-017.mjs')
+process.env.DSH_PO06_LLM_LIB = FIXTURE_LLM
+
+let pass = 0
+const failures = []
+function ok(c, what) { if (!c) throw new Error(what || 'expected truthy') }
+function eq(a, b, what) { const x = JSON.stringify(a), y = JSON.stringify(b); if (x !== y) throw new Error(`${what || 'value'}: expected ${y}, got ${x}`) }
+const pending = []
+function t(name, fn) { pending.push(Promise.resolve().then(fn).then(() => { pass += 1 }, (e) => { failures.push({ name, error: String((e && e.message) || e) }) })) }
+
+const DIRS = []
+process.on('exit', () => { for (const d of DIRS) { try { rmSync(d, { recursive: true, force: true }) } catch { /* best effort */ } } })
+function tmpRoot() {
+  const d = mkdtempSync(join(tmpdir(), 'po06-proto-'))
+  DIRS.push(d)
+  writeFileSync(join(d, 'note.txt'), 'hello from the tool root\n', 'utf8')
+  return d
+}
+
+const streamOf = (chunks) => (async function* gen() { for (const c of chunks) yield c })()
+const textDelta = (s) => ({ type: 'text-delta', text: s })
+const usageChunk = (n) => ({ type: 'usage', usage: { totalTokens: n } })
+const finish = (reason = 'stop') => ({ type: 'finish', reason: { kind: reason } })
+function stubLlm(sequences) {
+  const calls = []
+  return { calls, stream(opts) { calls.push(opts); const seq = sequences[Math.min(calls.length - 1, sequences.length - 1)]; return streamOf(seq) } }
+}
+
+// 真机原文（2026-12-12 12:01，workbuddy/deepseek-v4.1-flash）：
+// 模型把两个调用写成了正文，上层拿它去找 JSON ⇒ `no JSON object found` ⇒ 建议包消失。
+const PROTOCOL_TEXT = [
+  '',
+  '<｜｜DSML｜｜ calls>',
+  '<｜｜DSML｜｜ invoke name="run">',
+  '<｜｜DSML｜｜ parameter name="command" string="true">ls -la</｜｜DSML｜｜ parameter>',
+  '</｜｜DSML｜｜ invoke>',
+  '<｜｜DSML｜｜ invoke name="read">',
+  '<｜｜DSML｜｜ parameter name="path" string="true">note.txt</｜｜DSML｜｜ parameter>',
+  '</｜｜DSML｜｜ invoke>',
+  '</｜｜DSML｜｜ calls>',
+].join('\n')
+
+const ANSWER = JSON.stringify({ intent: { text: 'Read the note and keep it coherent.', relation: 'new' },
+  add: ['Use the hello content from note.txt.'], scaffold: [], ask: [] })
+
+t('协议文本被识别为工具调用而不是答案', () => {
+  ok(looksLikeToolProtocol(PROTOCOL_TEXT), 'DSML 调用块必须被认出来')
+  eq(looksLikeToolProtocol('这是一段普通回答。'), false, '普通回答不能被误判')
+  eq(looksLikeToolProtocol(''), false, '空文本不能被误判')
+  eq(looksLikeToolProtocol('{"intent":{"text":"x"}}'), false, '合法 JSON 不能被误判')
+})
+
+t('协议文本被还原成结构化调用（参数原样保留）', () => {
+  const calls = parseToolProtocol(PROTOCOL_TEXT)
+  eq(calls.length, 2, '两个调用都要还原出来')
+  eq(calls[0].name, 'run')
+  eq(JSON.parse(calls[0].arguments).command, 'ls -la', '命令原样保留')
+  eq(calls[1].name, 'read')
+  eq(JSON.parse(calls[1].arguments).path, 'note.txt', '路径原样保留')
+})
+
+t('协议文本那一轮会真的执行工具并拿到证据，而不是把请求当回答交出去', async () => {
+  const root = tmpRoot()
+  const llm = stubLlm([
+    [textDelta(PROTOCOL_TEXT), usageChunk(7), finish()],
+    [textDelta(ANSWER), usageChunk(13), finish()],
+  ])
+  const r = await runReadOnlyToolLoop({ llm, cfg: { provider: 'p', model: 'm' }, system: 'S', messages: [], root, count: 3 })
+  eq(r.ok, true, '不应失败：' + JSON.stringify({ error: r.error }))
+  ok(r.toolCalls >= 2, '两个协议调用都要真的执行：' + r.toolCalls)
+  ok(r.protocolRecovered === true, '台账必须标出发生过协议文本回收')
+  ok(r.trace.some((x) => x.tool === 'read' && x.ok), 'read 必须真的执行过并成功')
+  eq(r.text, ANSWER, '最终产出必须是 JSON 答案，不是协议文本')
+})
+
+t('协议文本经过生产解析器后能成包（旧行为是 no JSON object found ⇒ 空包）', async () => {
+  const root = tmpRoot()
+  const llm = stubLlm([
+    [textDelta(PROTOCOL_TEXT), usageChunk(7), finish()],
+    [textDelta(ANSWER), usageChunk(13), finish()],
+  ])
+  const r = await interpretViaLlm({
+    llm, cfg: { provider: 'p', model: 'm' }, userPrompt: 'x', system: 'S+TOOLS',
+    tools: { enabled: true, root, count: 3, reason: 'enabled' },
+  })
+  eq(r.via, 'tools')
+  eq(r.error, null, '不该有 error')
+  eq(r.context.toolProtocolRecovered, true, '上下文里要能看见回收发生过')
+  const parsed = await handleUserInput({}, { id: 'protocol-text' }, {
+    messageId: 'protocol-run', text: 'x', interpret: async () => { if (r.error) throw new Error(r.error); return r.text },
+  })
+  eq(parsed.ok, true, '这一轮必须能成包（旧行为在这里失败）')
+  eq(parsed.status, 'ready')
+  ok(parsed.packet.text.includes('hello content'), '包里有真正的建议')
+})
+
+t('模型只写协议文本不放宽时，报一个可归因的错而不是静默丢输出', async () => {
+  const root = tmpRoot()
+  const llm = stubLlm([[textDelta(PROTOCOL_TEXT), usageChunk(7), finish()]])
+  const r = await runReadOnlyToolLoop({ llm, cfg: { provider: 'p', model: 'm' }, system: 'S', messages: [], root, count: 1 })
+  eq(r.ok, false, '不放宽时必须失败（而不是假装成功）')
+  eq(r.error, 'optimizer-protocol-text-after-finalization', '错误码必须可归因')
+})
+
+await Promise.all(pending)
+console.log(JSON.stringify({
+  suite: 'po06-protocol-text-recovery', phase: 'P10',
+  total: pass + failures.length, pass, fail: failures.length, failures,
+}, null, 2))
+if (failures.length > 0) process.exit(1)
