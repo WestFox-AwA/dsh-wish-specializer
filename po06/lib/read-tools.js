@@ -40,6 +40,7 @@
 import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs'
 import { isAbsolute, join, relative, resolve } from 'node:path'
 import { toolResultShape, loadLlmLib } from './llm-lib.js'
+import { extractJson } from './interpreter.js'
 import { createHash } from 'node:crypto'
 import { readBounded } from './advisor-materials.js'
 import { runPosix, SUPPORTED_COMMANDS, SUPPORTED_OPERATORS } from './posix.js'
@@ -67,6 +68,107 @@ export const LOOP_DEFAULT_ROUNDS = 3
 export const LOOP_HARD_MAX_ROUNDS = 6
 /** 工具循环总时限：默认 60 秒（见文件头分歧 ②）。 */
 export const LOOP_BUDGET_MS = 60000
+
+/**
+ * **单轮**最多执行多少个工具调用。
+ *
+ * 为什么要有（2026-12-14 review）：模型一轮里可以给出**任意多个**调用，而每个调用
+ * 都会真的执行（读文件、跑命令）并把结果回灌进上下文。review 实测：count=6、每轮
+ * 300 个 invoke ⇒ 8 次模型调用 + 2100 次工具执行；单轮 2000 个 glob ⇒ 3.8 秒 +
+ * 1.67 MB 回灌 —— **下一轮模型输入没有上界**，这是一条无界开销路径。
+ *
+ * 口径：真实模型一轮最多问十几个；给到 40 条仍有充裕余量，而 2100 次那种形状
+ * 一眼就是异常（模型在**罗列**而不是在查证）。超出的部分**如实丢弃并记账**，
+ * 不静默少做（那会让人以为「工具说没有」）。
+ */
+export const LOOP_MAX_CALLS_PER_ROUND = 40
+
+/**
+ * 工具调用**协议文本**的识别（模型把调用写成了正文，而不是发成结构化调用）。
+ *
+ * 为什么需要它（2026-12-14 真机）：有些模型（尤其是经过中转站改写过协议的）会把
+ * `read`/`glob`/`run` 的调用**原样写成正文文本**（DSML 调用块），而不是走 provider
+ * 的结构化工具调用通道。宿主拿到的就只有这段文本 ⇒ 工具循环**看不到任何工具调用**，
+ * 于是把这段协议文本当成「模型给的最终产出」交出去；上层再拿它去找 JSON，
+ * 必然找不到（`no JSON object found`）⇒ **这一轮的建议包整个消失**。
+ *
+ * 关键点：这段文本**不是**模型在答题，它是在**请求**工具。把「请求」当成「回答」
+ * 交出去，就是「输出层缺失」的直接原因。
+ *
+ * 纯函数、无 IO：只判断「这段文本是不是工具调用协议」。
+ */
+// 协议文本里可能出现的工具名。`posix` 是**宿主工具表**里的名字（本循环里叫 `run`），
+// 模型写协议文本时经常用宿主那套名字 ⇒ 也要认（执行时由 executeReadOnlyTool 做等价映射）。
+// 协议文本里可能出现的工具名。**以 `TOOL_SCHEMAS` 的名单为准**（那是本循环真正
+// 提供的工具），另加 `posix` —— 它是**宿主工具表**里的名字（本循环里叫 `run`），
+// 模型写协议文本时经常用宿主那套名字 ⇒ 也要认（执行时由 executeReadOnlyTool 等价映射）。
+// 从 TOOL_SCHEMAS 派生而不是另写一份：名单变了这里自动跟着变，不会两处漂移。
+// （名单本体在文件下方 `TOOL_SCHEMAS` 之后声明，见那里的 `TOOL_PROTOCOL_NAMES`。）
+// ⚠ `looksLikeToolProtocol` 的**兜底分支**（只看到 DSML 标记、没有具名调用）会把任何
+// 带 DSML 标记的文本判为「协议文本」——这是**故意的**：宁可多判一次，也不把「请求」
+// 当成「回答」交出去。具名调用能不能执行，由 `TOOL_PROTOCOL_NAMES` 决定。
+export function looksLikeToolProtocol(text) {
+  const s = String(text == null ? '' : text)
+  if (!s.trim()) return false
+  // 真机出现过两种写法：全角竖线变体与半角变体，两种都要认。
+  if (!/DSML/i.test(s)) return false
+  const re = /invoke\s+name=\\?"([^"\\]{1,40})\\?"/g
+  let m
+  while ((m = re.exec(s)) !== null) {
+    if (TOOL_PROTOCOL_NAMES.includes(String(m[1]).toLowerCase())) return true
+  }
+  // 没有具名调用时，只要出现了协议标记本身，也按「协议文本」处理（宁可多认一次，
+  // 也不要把请求当成回答交出去）。
+  // ⚠ 这条**只用于判定「这不是答案」**：`parseToolProtocol` 可能一个调用都解析不出
+  // （伪 DSML 文本）。那种情况下调用方必须**如实报可归因的错**，不能把这段文本
+  // 又当成模型的最终产出交出去（那会退回 `no JSON object found`，等于没修）。
+  return /<[^>\n]{0,40}?DSML[^>\n]{0,40}?>/i.test(s)
+}
+
+/**
+ * 把**协议文本**里的工具调用解析回结构化调用。
+ *
+ * 为什么需要它（2026-12-14 真机）：部分模型把 `read`/`glob`/`run` 的调用写成正文
+ * （DSML 调用块）而不是走 provider 的结构化通道。工具循环因此看不到调用，
+ * 把这段「请求」当成「回答」交出去 ⇒ 上层找不到 JSON ⇒ 这一轮的建议包整个消失。
+ *
+ * 形状（真机实录）：
+ *   <｜DSML｜ calls>
+ *     <｜DSML｜ invoke name="read">
+ *       <｜DSML｜ parameter name="path" string="true">AGENTS.md</｜DSML｜ parameter>
+ *     </｜DSML｜ invoke>
+ *   </｜DSML｜ calls>
+ *
+ * 参数值在 `parameter` 标签体里；`string="true|false"` 说明它是字符串还是数字。
+ * 纯函数、无 IO；解析不出来就返回空数组（调用方据此按「没有结构化调用」处理）。
+ */
+const PROTOCOL_INVOKE = /invoke\s+name="([^"]{1,40})"[^>]*>([\s\S]*?)(?:<\/[^>]*DSML[^>]*invoke>|<\/\|[^>]*\|>)/g
+const PROTOCOL_PARAM = /parameter\s+name="([^"]{1,60})"([^>]*)>([\s\S]*?)(?:<\/[^>]*DSML[^>]*parameter>|<\/\|[^>]*\|>)/g
+
+export function parseToolProtocol(text) {
+  const s = String(text == null ? '' : text)
+  if (!looksLikeToolProtocol(s)) return []
+  const calls = []
+  const invoke = new RegExp(PROTOCOL_INVOKE.source, 'g')
+  let m
+  while ((m = invoke.exec(s)) !== null) {
+    const name = String(m[1] || '').trim()
+    if (!TOOL_PROTOCOL_NAMES.includes(name.toLowerCase())) continue
+    const args = {}
+    const params = new RegExp(PROTOCOL_PARAM.source, 'g')
+    let p
+    while ((p = params.exec(m[2] || '')) !== null) {
+      const key = String(p[1] || '').trim()
+      if (!key) continue
+      const raw = String(p[3] || '').trim()
+      const isNumber = /string="false"/i.test(String(p[2] || ''))
+      const num = Number(raw)
+      args[key] = isNumber && Number.isFinite(num) ? num : raw
+    }
+    calls.push({ id: 'po06-protocol-' + calls.length, name, arguments: JSON.stringify(args) })
+  }
+  return calls
+}
 
 /** 越界与拒绝的**统一话术**：调用方与模型看到的必须是同一句（0.5 的原文）。 */
 export const REFUSE_OUTSIDE = '拒绝：路径越出项目范围（只读工具限定在项目根内）'
@@ -125,6 +227,19 @@ export const TOOL_SCHEMAS = Object.freeze([
       required: ['command'],
     },
   },
+])
+
+/**
+ * 协议文本里可能出现的工具名：与 `TOOL_SCHEMAS` 同源（避免两处名单漂移），
+ * 外加 `posix` —— 它是**宿主工具表**里的名字（本循环里叫 `run`），
+ * 模型写协议文本时经常用宿主那套名字 ⇒ 也要认（执行时由 executeReadOnlyTool 等价映射）。
+ *
+ * ⚠ 只能放在 `TOOL_SCHEMAS` **之后**声明：在模块顶层引用它会撞上暂时性死区
+ * （`Cannot access 'TOOL_SCHEMAS' before initialization`）。
+ */
+const TOOL_PROTOCOL_NAMES = Object.freeze([
+  ...TOOL_SCHEMAS.map((t) => t.name),
+  'posix',
 ])
 
 export const EN_TOOL_SCHEMAS = TOOL_SCHEMAS.map(t=>{
@@ -309,9 +424,12 @@ export function executeReadOnlyTool(root, name, args) {
     if (n === 'grep') return toolGrep(root, args)
     // 虚拟 POSIX 层（2026-09-24）：模型写 bash，我们按语义执行（只读、纯 JS、不翻译成 PowerShell）。
     // 参数名是 `command`；缺了就如实拒绝，不要拿空串去跑。
-    if (n === 'run') {
+    // `posix` 是**宿主工具表**里的名字（给工作 AI 用的，见 index.js 的 registerPosixTool），
+    // 本循环的工具表里叫 `run`。模型写协议文本时经常用宿主那套名字 ⇒ 这里做等价映射，
+    // 否则恢复出来的调用会被当成「不存在的工具」拒掉——**恢复了却仍然拿不到证据**。
+    if (n === 'run' || n === 'posix') {
       const cmd = args && args.command !== undefined && args.command !== null ? String(args.command) : ''
-      if (!cmd.trim()) return reject('拒绝：run 需要 command（例如 `grep -rn "TODO" src/`）')
+      if (!cmd.trim()) return reject('拒绝：' + n + ' 需要 command（例如 `grep -rn "TODO" src/`）')
       return runPosix(root, cmd)
     }
     return reject('拒绝：不存在的工具（本循环只提供 read/glob/grep/run，且只读）：' + n)
@@ -532,7 +650,12 @@ export async function runReadOnlyToolLoop(opts) {
   let rejectRounds = 0
   let error = null
   let text = '', finish = null
-  for (let round = 1; round <= maxRounds + 1; round += 1) {
+  // 协议文本回收：**只允许一次**额外回答轮（收口轮里模型仍在请求工具时用）。
+  let protocolAnswerRound = false
+  // 循环上界比 `maxRounds + 1` 多一轮：那一轮**只**在收口轮收到协议文本时才会跑到
+  // （其余情况都在收口轮正常 break，永远走不到）。多这一轮是为了给模型一次
+  // 「拿到刚查到的证据 → 输出 JSON」的机会，否则这一轮的产出仍然是空。
+  for (let round = 1; round <= maxRounds + 2; round += 1) {
     if (signal?.aborted) { error = 'cancelled'; break }
     const useTools = !finalize && round <= maxRounds && (deadline === null || now() < deadline)
     if (round > 1) {
@@ -544,9 +667,12 @@ export async function runReadOnlyToolLoop(opts) {
     // every tool result (including rejections) remain visible to the model.
     if (!useTools) {
       capped = true
+      const note = protocolAnswerRound
+        ? (o.finalRecoveryNote || '【系统】已执行完你刚才请求的查证，这是最后一次机会：请立即只输出 JSON 产出，不要再请求工具。')
+        : (o.finalNote || '【系统】已达本次查证轮次上限，请立即用已获得的证据给出 JSON 产出，不要再请求工具。')
       messages.push({
         role: 'user',
-        content: [{ type: 'text', text: o.finalNote || '【系统】已达本次查证轮次上限，请立即用已获得的证据给出 JSON 产出，不要再请求工具。' }],
+        content: [{ type: 'text', text: note }],
       })
     }
     if(typeof o.evidenceNote==='function') {
@@ -585,15 +711,63 @@ export async function runReadOnlyToolLoop(opts) {
     if (r.text) text = r.text
     if (r.error) { error = r.error; break }
     const calls = Array.isArray(r.calls) ? r.calls.filter((c) => c && c.id && c.name) : []
+    // ── 协议文本回收（2026-12-14 真机）────────────────────────────
+    // 模型把工具调用**写成了正文**（DSML 调用块）而不是发成结构化调用时，
+    // `r.calls` 是空的而 `r.text` 是那段协议文本。上面的分支会把它当成「模型的
+    // 最终产出」交出去 ⇒ 上层去找 JSON 必然找不到 ⇒ **这一轮的建议包整个消失**。
+    // 这里把协议文本**还原成结构化调用**，让它走正常的「执行 → 回灌 → 再问一轮」
+    // 路径：模型会因此拿到真实证据，而不是把「请求」当「回答」交差。
+    const protocolCalls = calls.length === 0 && r.text ? parseToolProtocol(r.text) : []
+    // ⚠ 但**先确认它不是一份合法答案**：本插件讲的就是工具协议，模型解释协议时
+    // 几乎必然引用这类标记（`<DSML note>` 之类）。若把「引用了标记的合法 JSON」
+    // 判成不可解析协议文本，就是**修掉一种吞输出、引入另一种更容易命中的吞输出**
+    // （review 实测：答案 add 里写「用 <DSML note> 这样的标记包住注释。」就被误判）。
+    // ⇒ 判定顺序：**能解析成 JSON 就以答案为准**；解析不出 JSON 才走协议文本分支。
+    const textLooksLikeJson = r.text ? extractJson(r.text).ok : false
+    const protocolUnparsable = calls.length === 0 && protocolCalls.length === 0
+      && r.text && !textLooksLikeJson ? looksLikeToolProtocol(r.text) : false
+    // 回收发生时**不单独占一条 trace**：trace 的每一条都代表一次真实执行的工具调用，
+    // 多插一条会让「工具 N 次」与实际调用数对不上。改成在真实那条上打标记。
+    const protocolRecoveredThisRound = protocolCalls.length > 0
+    if (protocolCalls.length) {
+      text = ''
+    }
+    // 伪 DSML：这段文本**不是**模型的答案（它没有 JSON，也没有可执行的调用），
+    // 不能被当成最终产出交出去。清空它，让失败以「可归因的错」呈现。
+    if (protocolUnparsable) {
+      text = ''
+    }
     if (!useTools && calls.length) { error = 'tool-calls-after-finalization'; break }
-    if (!useTools || calls.length === 0) {
+    if (protocolUnparsable) { error = 'optimizer-tool-protocol-unparsable'; break }
+    if (!useTools && protocolCalls.length) {
+      // 收口轮里模型仍在请求工具（以协议文本形式）：执行它，并给模型**一次**回答的机会。
+      // 只给一次：再给一次它还是只写协议文本，说明它不会按契约产出 JSON —— 那时报错，
+      // 而不是无限地烧模型调用。
+      // ⚠ 这一轮**也要受 60 秒总时限约束**：收口轮本身已经不受 deadline 管（那是既有行为，
+      // 因为收口轮必须给模型一次产出机会）。若不额外设限，协议回收路径会比普通路径
+      // **多花一整轮模型调用**且不受任何时限兜住 ⇒ 无界开销。
+      if (deadline !== null && now() >= deadline) { error = 'optimizer-protocol-text-after-finalization'; break }
+      if (protocolAnswerRound) { error = 'optimizer-protocol-text-after-finalization'; break }
+      protocolAnswerRound = true
+    }
+    if (calls.length === 0 && protocolCalls.length === 0) {
       const kind = typeof r.finish === 'object' ? r.finish?.kind : r.finish
       if (!['stop', 'end', 'complete', 'completed'].includes(kind)) error = 'optimizer-incomplete:' + String(kind || 'missing-finish')
       break
     }
-    messages.push(assistantToolCallMessage(calls, cfg.provider, cfg.model, llmMod, r))
+    const effectiveCalls = calls.length ? calls : protocolCalls
+    // 单轮调用条数**有闸**：模型一轮给出几百个调用时，那不是查证而是在罗列；
+    // 全部执行会把下一轮的上下文灌爆（review 实测 1.67 MB）。超出的部分如实丢弃，
+    // 并在台账里留下「丢了几条」——不许静默少做。
+    const droppedCalls = Math.max(0, effectiveCalls.length - LOOP_MAX_CALLS_PER_ROUND)
+    const runCalls = droppedCalls ? effectiveCalls.slice(0, LOOP_MAX_CALLS_PER_ROUND) : effectiveCalls
+    if (droppedCalls) {
+      trace.push({ round, tool: '(call-cap)', ok: false, rejected: true,
+        droppedCalls, keptCalls: runCalls.length, totalCalls: effectiveCalls.length })
+    }
+    messages.push(assistantToolCallMessage(runCalls, cfg.provider, cfg.model, llmMod, r))
     const outputs = []
-    for (const call of calls) {
+    for (const call of runCalls) {
       let args = {}
       try { args = JSON.parse(call.arguments || '{}') } catch { args = {} }
       const st = now()
@@ -602,6 +776,7 @@ export async function runReadOnlyToolLoop(opts) {
       trace.push({
         round, tool: String(call.name), args, ok: res.ok === true && res.rejected !== true,
         rejected: res.rejected === true,
+        ...(protocolRecoveredThisRound ? { protocolRecovered: true } : {}),
         ms: now() - st,
         resultLines: String(res.text).split('\n').length,
         resultAvailable: call.name === 'read' && res.ok && String(res.text).startsWith('文件 '),
@@ -612,7 +787,9 @@ export async function runReadOnlyToolLoop(opts) {
       outputs.push(res)
     }
     if (signal?.aborted) { error = 'cancelled'; break }
-    messages.push(...toolResultMessages(calls, outputs, resultShape))
+    // ⚠ 必须传 `effectiveCalls`（协议路径下 `calls` 是空的）：传错的话工具结果**不会**
+    // 回灌给模型 —— 模型拿不到刚查到的证据，这一轮照样产不出 JSON（= 修复目标失效）。
+    messages.push(...toolResultMessages(runCalls, outputs, resultShape))
     // 拒绝的是**这一条调用**，不是这次咨询：把拒绝理由回灌给模型，允许它下一轮换写法。
     // 以前一次拒绝就 `finalize`（整轮查证结束），于是习惯写 `… | head` 的模型（ollama ds41f）
     // 只要第一条命令被拒，顾问就再也读不到东西——表现就是"顾问用不了这个模型"。
@@ -631,6 +808,8 @@ export async function runReadOnlyToolLoop(opts) {
     ...base, ok: !error, error, finish, text: outText, rounds, toolCalls: trace.length,
     usageSum: Object.keys(usageSum).length ? usageSum : null,usageComplete:usageUnknownCalls===0,usageKnownCalls,usageUnknownCalls,
     names: namesOf(trace), trace, capped, ms: now() - t0, empty: outText.trim().length === 0,
+    // 协议文本回收发生过 ⇒ 台账必须能看见（否则"这一轮为什么多跑了一轮"查不出来）。
+    protocolRecovered: trace.some((t) => t && t.protocolRecovered === true),
   }
 }
 

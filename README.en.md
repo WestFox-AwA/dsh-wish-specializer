@@ -112,6 +112,7 @@ dsh --profile po061
 - Current: **v0.9.4**; previous stable: v0.9.3
 - All suites: `node po06/scripts/run-suites.mjs`; release gate: `node po06/scripts/check-release.mjs`
 - Compatibility: requires `DSH 0.2.2-rc.1` or later; this preset fix was checked on Desktop `DSH 0.2.2-rc.5`
+- Verified 2026-12-14 on DSH 0.3 (`2.0.27-next`, internal packages `0.3.0-rc.1`): plugin assembly, control bar, overlays, injection card and read-only tool lookups all work. The plugin settings tab slot is named `plugins.tab` in 0.3 (was `settings.plugins.tab`), so that settings page is not shown on 0.3.
 - Author: 啃轮胎的西狐 · QQ group **1121399051** (announcements / install help)
 
 ## License

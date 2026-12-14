@@ -15,7 +15,7 @@ import { createCapability, CAPABILITY_VERSION } from './capability.js'
 import { createState } from './schema.js'
 import { handleUserInput } from './pipeline.js'
 import { buildUserMessage, extractJson, readEnglishInterpretation } from './interpreter.js'
-import { composeOptimizerSystem, OPTIMIZER_PROTOCOL_VERSION } from './optimizer-protocol.js'
+import { composeOptimizerSystem, OPTIMIZER_PROTOCOL_VERSION, inputTooLarge, OPTIMIZER_MAX_INPUT_CHARS } from './optimizer-protocol.js'
 import { drain } from './eval-llm.js'
 import { createStateStore, inheritStateForFork } from './store.js'
 import {
@@ -664,6 +664,8 @@ export function ledgerContextFields({ policy, cx } = {}) {
     toolNames: c && c.toolNames ? c.toolNames : [],
     toolLoopError: c && c.toolLoopError ? c.toolLoopError : null,
     toolFallback: c && c.toolFallback ? c.toolFallback : null,
+    // 协议文本回收：模型把工具调用写成了正文，我们还原成结构化调用继续跑（2026-12-14 真机）。
+    toolProtocolRecovered: c ? c.toolProtocolRecovered === true : false,
     toolCapped: c ? c.toolCapped === true : false,
     toolTrace: c && Array.isArray(c.toolTrace) ? c.toolTrace : [],
     interpretVia: c ? c.via : null,
@@ -772,11 +774,17 @@ export async function interpretViaLlm({ llm, cfg, userPrompt, system, tools, onD
     const result = await runReadOnlyToolLoop({ llm, cfg, system: sys, messages, root: tools.root,
       count: tools.count, englishMode, sessionId, systemNote: '', rootListing: false,
       finalNote: englishMode ? 'Return intent/add/scaffold/ask JSON from the evidence already read.' : '基于已有证据返回 intent/add/scaffold/ask JSON。',
+      finalRecoveryNote: englishMode
+        ? 'The lookups you requested have been executed. This is the last chance: output only the intent/add/scaffold/ask JSON now, with no further tool requests.'
+        : '已执行完你刚才请求的查证。这是最后一次机会：请立即只输出 intent/add/scaffold/ask JSON，不要再请求工具。',
       shape, mod: shape?.mod || null, onDelta, signal })
     return { text: result.text, error: result.error || null, finish: result.finish, ms: Date.now() - t0,
       via: 'tools', usage: result.usageSum || null, context: {
         toolRounds: result.rounds, toolCalls: result.toolCalls, toolNames: result.names,
         toolTrace: result.trace, toolCapped: result.capped, toolsEnabled: true, toolsReason: tools.reason || 'enabled',
+        // 协议文本回收：模型把工具调用写成了正文，我们还原成结构化调用继续跑。
+        // 记在台账里 ⇒ "这一轮为什么多跑了一轮"有据可查，不是无头的额外开销。
+        toolProtocolRecovered: result.protocolRecovered === true,
       } }
   }
   const result = await plainDrain(() => llm.stream({ provider: cfg.provider, model: cfg.model,
@@ -862,6 +870,15 @@ async function runProductionInput(ctx, session, message, { trigger = 'user-messa
 
     const t0 = Date.now()
     const timings = message.run?.timings || {}
+    // ── 输入侧上限（2026-12-14 真机）──────────────────────────────
+    // 原话太长时，解释层请求会被上游拒绝或超时，而失败在界面上只是一句笼统报错。
+    // 这里**明确降级**：不送模型、记一条可归因的理由，原话照发（用户什么都不会丢）。
+    if (inputTooLarge(text)) {
+      appendWireLog({ ...base, trigger, ok: false, reason: 'input-too-large',
+        inputLimitChars: OPTIMIZER_MAX_INPUT_CHARS, gate: st && st.code })
+      return { ok: false, status: 'skipped', outcome: 'input-too-large',
+        reason: 'input-too-large', packet: { ok: false, status: 'skipped', text: '', chars: 0, sections: [], dropped: [], problems: ['input-too-large'], overBudget: false, overBy: 0, budget: null } }
+    }
     // 补充程度 → 意图包预算：pipeline 从 `adapter.packetBudget` 取（它本来就是这么设计的）。
     // 设置是**按 home** 的、不按会话，所以写在这里是安全的（不存在"两个会话各要不同预算"的情形）。
     // Compilation policy is passed to the invocation-scoped adapter below.

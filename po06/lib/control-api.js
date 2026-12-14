@@ -146,6 +146,7 @@ export function recentTurns(ledgerText, limit = 5) {
     toolRounds: typeof r.toolRounds === 'number' ? r.toolRounds : null,
     toolCalls: typeof r.toolCalls === 'number' ? r.toolCalls : null,
     toolFallback: r.toolFallback || null,
+    toolProtocolRecovered: typeof r.toolProtocolRecovered === 'boolean' ? r.toolProtocolRecovered : null,
     interpretVia: typeof r.interpretVia === 'string' ? r.interpretVia : null,
   }))
 }
