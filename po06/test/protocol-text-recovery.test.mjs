@@ -87,6 +87,25 @@ t('协议文本那一轮会真的执行工具并拿到证据，而不是把请�
   eq(r.text, ANSWER, '最终产出必须是 JSON 答案，不是协议文本')
 })
 
+// ⚠ 这一条是「工具结果真的回灌给模型」的守卫（review 发现的 blocker）：
+// 只断言「最终产出是 JSON」不够——桩可以无视 messages 直接给答案，
+// 于是「结果没回灌」这种缺陷照样全绿。必须直接查**下一轮收到的 messages**。
+t('工具结果真的回灌给模型（下一轮能读到刚查到的文件内容）', async () => {
+  const root = tmpRoot()
+  const llm = stubLlm([
+    [textDelta(PROTOCOL_TEXT), usageChunk(7), finish()],
+    [textDelta(ANSWER), usageChunk(13), finish()],
+  ])
+  const r = await runReadOnlyToolLoop({ llm, cfg: { provider: 'p', model: 'm' }, system: 'S', messages: [], root, count: 3 })
+  eq(r.ok, true, '不应失败')
+  ok(llm.calls.length >= 2, '至少跑了两轮')
+  const second = (llm.calls[1].messages || [])
+  const toolMsgs = second.filter((m) => m.role === 'tool')
+  ok(toolMsgs.length > 0, '下一轮必须收到 role:tool 的结果消息（否则模型拿不到证据）')
+  const body = toolMsgs.map((m) => JSON.stringify(m.content)).join(' ')
+  ok(body.includes('hello from the tool root'), '回灌的内容里必须有刚读到的文件正文')
+})
+
 t('协议文本经过生产解析器后能成包（旧行为是 no JSON object found ⇒ 空包）', async () => {
   const root = tmpRoot()
   const llm = stubLlm([
@@ -114,6 +133,30 @@ t('模型只写协议文本不放宽时，报一个可归因的错而不是静�
   const r = await runReadOnlyToolLoop({ llm, cfg: { provider: 'p', model: 'm' }, system: 'S', messages: [], root, count: 1 })
   eq(r.ok, false, '不放宽时必须失败（而不是假装成功）')
   eq(r.error, 'optimizer-protocol-text-after-finalization', '错误码必须可归因')
+})
+
+// 伪 DSML：像协议文本但解析不出调用 ⇒ 必须**如实报错**，不能把这段文本当答案交出去
+// （否则又退回 `no JSON object found`，等于没修）。
+t('伪 DSML 文本报可归因的错，不被当成模型的答案交出去', async () => {
+  const root = tmpRoot()
+  const fake = '<｜DSML｜ note>这段不是调用，只是提到了标记</｜DSML｜ note>'
+  eq(looksLikeToolProtocol(fake), true, '应当被判为协议文本')
+  eq(parseToolProtocol(fake).length, 0, '但解析不出任何调用')
+  const llm = stubLlm([[textDelta(fake), usageChunk(7), finish()]])
+  const r = await runReadOnlyToolLoop({ llm, cfg: { provider: 'p', model: 'm' }, system: 'S', messages: [], root, count: 2 })
+  eq(r.ok, false, '必须失败')
+  eq(r.error, 'optimizer-tool-protocol-unparsable', '错误码必须可归因')
+  ok(!String(r.text || '').includes('DSML'), '这段文本不能被当成模型的最终产出交出去')
+})
+
+// `posix` 是**宿主工具表**里的名字（本循环叫 `run`）：恢复出来的调用必须真的执行，
+// 而不是被当成「不存在的工具」拒掉。
+t('协议文本里的 posix 调用被等价映射到 run 并真的执行', async () => {
+  const root = tmpRoot()
+  const proto = '<｜｜DSML｜｜ invoke name="posix"><｜｜DSML｜｜ parameter name="command" string="true">ls</｜｜DSML｜｜ parameter></｜｜DSML｜｜ invoke>'
+  const llm = stubLlm([[textDelta(proto), usageChunk(7), finish()],[textDelta(ANSWER), usageChunk(13), finish()]])
+  const r = await runReadOnlyToolLoop({ llm, cfg: { provider: 'p', model: 'm' }, system: 'S', messages: [], root, count: 2 })
+  ok(r.trace.some((x) => x.tool === 'posix' && x.ok === true), 'posix 调用必须真的执行成功（不能被拒）')
 })
 
 await Promise.all(pending)
