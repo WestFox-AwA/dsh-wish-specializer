@@ -5732,23 +5732,23 @@ const useStatus = (sessionId) => usePoll(React.useCallback(
        */
       const mounts = {}
       const remounts = {}
-      const attach = (slot, id, order, Component) => {
+      const attach = (slot, id, order, Component, extra) => {
         if (!isLive()) return null
         if (typeof mounts[slot] === 'function') { try { mounts[slot]() } catch (e) { /* noop */ } mounts[slot] = null }
-        const register = () => ctx.slots.register({ name: slot, id, order }, Component)
+        const register = () => ctx.slots.register({ name: slot, id, order, ...(extra || {}) }, Component)
         mounts[slot] = (typeof ctx.slots.inject === 'function') ? ctx.slots.inject(slot, register) : register()
         return mounts[slot]
       }
-      const mount = (slot, id, order, Component) => {
+      const mount = (slot, id, order, Component, extra) => {
         try {
-          attach(slot, id, order, Component)                     // ← 立刻注册（这一行曾经缺失）
+          attach(slot, id, order, Component, extra)              // ← 立刻注册（这一行曾经缺失）
         } catch (e) {
           rollbackActiveToken()                                  // 不许留下「有身份、没界面」的实例
           try { console.error('[po06] mount failed:', slot, e) } catch (err) { /* noop */ }
           return null
         }
         own(() => { if (typeof mounts[slot] === 'function') { try { mounts[slot]() } catch (e) { /* noop */ } } })
-        remounts[slot] = () => attach(slot, id, order, Component)  // 供自愈重挂
+        remounts[slot] = () => attach(slot, id, order, Component, extra)  // 供自愈重挂
         return remounts[slot]
       }
       /**
@@ -5789,6 +5789,11 @@ const useStatus = (sessionId) => usePoll(React.useCallback(
       mount('conversation.input.left', 'prompt-optimizer', 20, ControlBarSafe)
       mount('shell.overlay', NS + '-panel', 40, () => null)   // 面板本体在控件栏里渲染；这一条保证浮层槽可用
       mount('settings.plugins.tab', NS, 40, SettingsTab)
+      // 0.3 把设置页的插件标签槽位改名为 `plugins.tab`（见 dsh-client-ui-plugin-manager：
+      // renderSlot('plugins.tab', …)，并读 entry.options.label 显示标签名）。两个名字都挂上：
+      // `slots.inject` 只在宿主**真的声明**了这个槽时才回调 ⇒ 0.2 只命中旧名、0.3 只命中新名，
+      // 不会出现同一页两个入口。label 只给新名（旧名不需要；新名不给 label 会显示空标签）。
+      mount('plugins.tab', NS, 40, SettingsTab, { label: () => L('许愿特化器', 'Wish Specializer') })
       // ⑤ 「本次注入」卡片：挂宿主的 **commandview** 子槽（按命令名分发，/vmake 同款机制）。
       //    行锚是宿主已知的 command/run + command/done 事件（插件写安全），正文来自插件内存。
       mountKeyed('conversation.chat.commandview', INJECTION_COMMAND, InjectionCommandCard)

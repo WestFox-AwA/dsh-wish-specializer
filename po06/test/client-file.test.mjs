@@ -26,6 +26,11 @@ function t(name, fn) { try { fn(); pass += 1 } catch (e) { failures.push({ name,
 const src = existsSync(CLIENT) ? readFileSync(CLIENT, 'utf8') : ''
 const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'))
 
+// 默认的「宿主声明了哪些槽」：照 0.2 的槽表（有 settings.plugins.tab、没有 plugins.tab）。
+// 0.3 把设置页的插件标签槽改名成 plugins.tab —— inject 只在**真的声明**了才回调，
+// 所以同一份客户端代码在两个宿主上各自只会命中一个名字，不会出现两个入口。
+const DECLARED_SLOTS = new Set(['conversation.input.left', 'shell.overlay', 'settings.plugins.tab', 'conversation.chat.commandview', 'tool.call.toolview'])
+
 t('浅色模式：显式浅色规则必须存在、且排在深色之后（同权重靠顺序决胜）', () => {
   const { mod } = loadClientModule()
   const css = mod.__debug.themeTokensCss()
@@ -409,7 +414,9 @@ function loadClientModule(sharedWindow, reactOverride, ctxExtras, ctxOverride) {
   const ctx = ctxOverride || {
     slots: {
       register: (def, Comp) => { calls.push({ def, Comp }); return () => { calls.push({ disposed: def.name }) } },
-      inject: (slot, cb) => cb(),
+      // 宿主（ui-slots）的 inject 只在**真的声明了**这个槽时才回调 ⇒ 新旧槽名不会同时命中。
+      // 默认模拟 0.2 的槽表（有 settings.plugins.tab、没有 plugins.tab）。
+      inject: (slot, cb) => (DECLARED_SLOTS.has(slot) ? cb() : () => {}),
     },
     ...(ctxExtras || {}),
   }
@@ -449,7 +456,7 @@ function cordisLikeCtx(services, calls) {
       if (calls && prop === 'slots') {
         return {
           register: (def, Comp) => { calls.push({ def, Comp }); return () => { calls.push({ disposed: def.name }) } },
-          inject: (slot, cb) => cb(),
+          inject: (slot, cb) => (DECLARED_SLOTS.has(slot) ? cb() : () => {}),
         }
       }
       if (Object.prototype.hasOwnProperty.call(services, prop)) return services[prop]
@@ -837,6 +844,28 @@ t('实验性「快速增强」在设置页与详情面板都不再渲染（默�
   ok(!/h\(InferenceControls/.test(code), '不得再渲染 InferenceControls（设置页与详情面板共用同一个表单）')
   ok(/function InferenceControls/.test(src), '组件代码保留（恢复只需放回一行）')
   ok(/data-po06':\s*'inference-controls'/.test(src), '组件内部标记仍在，便于将来核对')
+})
+
+// ── DSH 0.3：设置页的插件标签槽从 `settings.plugins.tab` 改名成 `plugins.tab` ──────
+// 0.3 的宿主只在 plugins.tab 上渲染插件自定义页（见 dsh-client-ui-plugin-manager 的
+// renderSlot('plugins.tab', …)，标签名取 entry.options.label）。旧名在 0.3 里不再声明，
+// 所以只挂旧名 = 设置页整页消失（而且 slots.inject 静默不回调，不报错）。
+t('0.3 槽表：只声明 plugins.tab 时注册到新名并带 label，旧名不注册', () => {
+  const calls = []
+  const declared = new Set(['conversation.input.left', 'shell.overlay', 'plugins.tab', 'conversation.chat.commandview', 'tool.call.toolview'])
+  const ctx = {
+    slots: {
+      register: (def, Comp) => { calls.push({ def, Comp }); return () => { calls.push({ disposed: def.name }) } },
+      inject: (slot, cb) => (declared.has(slot) ? cb() : () => {}),
+    },
+  }
+  loadClientModule(undefined, undefined, undefined, ctx)
+  const names = calls.filter((c) => c.def).map((c) => c.def.name)
+  ok(names.includes('plugins.tab'), '0.3 的槽表下必须注册 plugins.tab（否则设置页在 0.3 上不显示）')
+  ok(!names.includes('settings.plugins.tab'), '旧名在 0.3 下不应注册（宿主没声明它，不会回调）')
+  const tab = calls.filter((c) => c.def && c.def.name === 'plugins.tab')[0]
+  ok(typeof tab.def.label === 'function', '0.3 的插件页要 label（否则标签显示为空）')
+  ok(String(tab.def.label()).trim().length > 0, 'label 不能为空')
 })
 
 const total = pass + failures.length
