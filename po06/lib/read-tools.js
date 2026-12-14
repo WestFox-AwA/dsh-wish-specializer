@@ -82,6 +82,8 @@ export const LOOP_BUDGET_MS = 60000
  *
  * 纯函数、无 IO：只判断「这段文本是不是工具调用协议」。
  */
+// 协议文本里可能出现的工具名。`posix` 是**宿主工具表**里的名字（本循环里叫 `run`），
+// 模型写协议文本时经常用宿主那套名字 ⇒ 也要认（执行时由 executeReadOnlyTool 做等价映射）。
 const TOOL_PROTOCOL_NAMES = ['read', 'glob', 'grep', 'run', 'posix']
 export function looksLikeToolProtocol(text) {
   const s = String(text == null ? '' : text)
@@ -384,9 +386,12 @@ export function executeReadOnlyTool(root, name, args) {
     if (n === 'grep') return toolGrep(root, args)
     // 虚拟 POSIX 层（2026-09-24）：模型写 bash，我们按语义执行（只读、纯 JS、不翻译成 PowerShell）。
     // 参数名是 `command`；缺了就如实拒绝，不要拿空串去跑。
-    if (n === 'run') {
+    // `posix` 是**宿主工具表**里的名字（给工作 AI 用的，见 index.js 的 registerPosixTool），
+    // 本循环的工具表里叫 `run`。模型写协议文本时经常用宿主那套名字 ⇒ 这里做等价映射，
+    // 否则恢复出来的调用会被当成「不存在的工具」拒掉——**恢复了却仍然拿不到证据**。
+    if (n === 'run' || n === 'posix') {
       const cmd = args && args.command !== undefined && args.command !== null ? String(args.command) : ''
-      if (!cmd.trim()) return reject('拒绝：run 需要 command（例如 `grep -rn "TODO" src/`）')
+      if (!cmd.trim()) return reject('拒绝：' + n + ' 需要 command（例如 `grep -rn "TODO" src/`）')
       return runPosix(root, cmd)
     }
     return reject('拒绝：不存在的工具（本循环只提供 read/glob/grep/run，且只读）：' + n)
