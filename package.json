@@ -15,6 +15,9 @@
     "./check": {
       "default": "./po06/lib/wish-check.js"
     },
+    "./executor": {
+      "default": "./po06/lib/wish-executor.js"
+    },
     "./cordis.patch.yml": "./po06/cordis.patch.yml",
     "./package.json": "./package.json"
   },
