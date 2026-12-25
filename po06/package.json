@@ -23,6 +23,9 @@
     "./check": {
       "default": "./lib/wish-check.js"
     },
+    "./executor": {
+      "default": "./lib/wish-executor.js"
+    },
     "./cordis.patch.yml": "./cordis.patch.yml",
     "./package.json": "./package.json"
   },
@@ -40,6 +43,7 @@
   "files": [
     "lib",
     "runtime",
+    "presets",
     "cordis.patch.yml",
     "README.md",
     "HELP-0.6.md",

@@ -27,7 +27,7 @@
       config:
         id: wish
         name: Wish
-        description: 许愿模式：PTC + 更少的常驻目录（关技能目录）+ 更短的旧工具输出记忆
+        description: 许愿模式：PTC + 顶层提问 + 更少的常驻目录（关技能目录）+ 更短的旧工具输出记忆
         order: 5
         plugins:
           - id: persona
@@ -158,6 +158,9 @@
             name: '@dsh-external/dsh-wish-specializer/check'
           - id: tool-ask-user
             name: '@deepseek-ai/dsh-tool-ask-user'
+            config:
+              # 显式阻塞式等待：顶层直调（见 ./lib/wish-executor.js），等用户回答不占 run_code 的 120 秒预算。
+              mode: legacy
           - id: tool-todo
             name: '@deepseek-ai/dsh-tool-todo'
             config:
@@ -167,10 +170,10 @@
             config:
               fetch: true
               searchTimeoutMs: 60000
-          - id: tool-presentation
-            name: '@deepseek-ai/dsh-agent-tool-presentation'
-            config:
-              mode: ptc
+          # Wish 的混合工具执行器：run_code 仍走 PTC（120 秒预算）；ask_user_question 顶层直调，
+          # 等用户回答不占 PTC 预算。宿主自带的 PTC executor 只允许 run_code 顶层直调。
+          - id: tool-executor-wish
+            name: '@dsh-external/dsh-wish-specializer/executor'
           - id: present
             name: '@deepseek-ai/dsh-tool-present'
           - id: tool-plugin-manager
