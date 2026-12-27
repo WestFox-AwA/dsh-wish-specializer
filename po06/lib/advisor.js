@@ -896,6 +896,7 @@ export function registerAdvisorTool(scope, execute) {
   try { if (typeof execute?.dispose === 'function') losslessExecute.dispose = execute.dispose } catch { /* 只读属性就算了 */ }
   return scope.tools.register({
     name: 'consult_task',
+    host: 'independent',
     description: '顾问是流程里的**点拨节点**，不是验收闸门：不明白怎么做（entry=understand）、自评不过关（improve）、返工或反复失败（rework）时调它；只有核对**已声明**的验收项才用 verify。它返回两段式：[顾问的理解]（现在…是因为…所以应当…）与 [具体建议]（1..n）。建议是建议，不是要求，可以忽略；它不写代码、不给步骤、不改文件，也不是新增授权。',
     parameters: ADVISOR_PARAMETERS,
     output: {

@@ -72,9 +72,19 @@ test('Wish 预设只通过宿主根入口注册子智能体控制工具（issue 
   }
 })
 
+test('Wish 预设使用 DSH 0.4 的 tool-registry-ptc 且不包含已移除模块', () => {
+  for (const rel of ['po06/cordis.patch.yml', 'po06/presets/wish.patch.yml']) {
+    const text = readFileSync(join(ROOT, rel), 'utf8')
+    assert.ok(text.includes("name: '@deepseek-ai/dsh-tool-registry-ptc'"), rel + ' 必须使用 @deepseek-ai/dsh-tool-registry-ptc')
+    for (const removed of ['@deepseek-ai/dsh-agent-tool-presentation', '@deepseek-ai/dsh-workflow-ptc', '@deepseek-ai/dsh-tool-workflow', '@deepseek-ai/dsh-tool-ralph', 'workflowEngine']) {
+      assert.ok(!text.includes(removed), rel + ' 不得引用 DSH 0.4 已移除的 ' + removed)
+    }
+  }
+})
+
 test('发布包声明 DSH 兼容下限并与根薄壳同步', () => {
   const pkg = JSON.parse(readFileSync(join(ROOT, 'po06', 'package.json'), 'utf8'))
   const root = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'))
-  assert.equal(pkg.engines?.dsh, '>=0.2.2-rc.1', '发布包需声明 DSH 0.2.2-rc.1 起的客户端契约')
+  assert.equal(pkg.engines?.dsh, '>=0.4.0-rc.1', '发布包需声明 DSH 0.4.0-rc.1 起的预设与客户端契约')
   assert.equal(root.engines?.dsh, pkg.engines.dsh, '根薄壳与 po06 真源的 engines.dsh 必须一致')
 })

@@ -721,9 +721,19 @@ try { m = (typeof sessionModel === 'function') ? await sessionModel(sid) : null 
         // 会话头只有在"等于默认预设"时才不可信（默认值见 profile 的 agent-preset-registry.selectedDefault）。
         // 非默认的头（standard / cordis / wish…）是会话自己的真相，**不能被 pending 覆盖**——
         // 2026-10-19 真机就是 pending(ptc) 把老 standard 会话覆盖成 ptc，于是进入老会话不弹。
-        const DEFAULT_PRESET = 'ptc'
+        let presetReg = null
+        if (typeof getPresets === 'function') {
+          try { presetReg = (await getPresets()) || null } catch { presetReg = null }
+        }
+        const presetList = Array.isArray(presetReg && presetReg.presets) ? presetReg.presets : []
+        const defaultEntry = presetList.find((p) => p && p.isDefault === true)
+        const DEFAULT_PRESET = (presetReg && typeof presetReg.defaultId === 'string' && presetReg.defaultId)
+          || (defaultEntry && defaultEntry.id)
+          || 'ptc'
         const headerIsDefault = !headerPreset || headerPreset === DEFAULT_PRESET
-        const eventCount = debug && debug.inspect ? debug.inspect.eventCount : null
+        const eventCount = (debug && typeof debug.eventCount === 'number')
+          ? debug.eventCount
+          : (debug && debug.inspect && typeof debug.inspect.eventCount === 'number' ? debug.inspect.eventCount : null)
         const freshSession = typeof eventCount === 'number' ? eventCount <= 1 : false
         const seenAt = typeof sessionFirstSeen === 'function' ? sessionFirstSeen(sid) : null
         const recent10 = !!(pending && (Date.now() - Number(pending.at || 0) < 10 * 60 * 1000))
@@ -733,15 +743,12 @@ try { m = (typeof sessionModel === 'function') ? await sessionModel(sid) : null 
         ))
         const pendingPreset = pendingForMe && pending.preset ? String(pending.preset) : null
         // 客户端把输入区按钮的**当前文案**带上来（label）：这是唯一能反映"用户眼前这个会话选了什么"的来源。
-        // 磁盘上的会话头永远是 ptc（已核对 session.v4.jsonl），所以这条优先级最高。
+        // 磁盘上的会话头永远是默认值（已核对 session.v4.jsonl），所以这条优先级最高。
         const label = String(query.get('label') || '').trim().slice(0, 40)
         let hintPreset = null
-        if (label && typeof getPresets === 'function') {
-          try {
-            const reg = (await getPresets()) || {}
-            const hit = (Array.isArray(reg.presets) ? reg.presets : []).find((p) => p.name === label || p.id === label)
-            if (hit) hintPreset = hit.id
-          } catch { hintPreset = null }
+        if (label && presetList.length > 0) {
+          const hit = presetList.find((p) => p.name === label || p.id === label)
+          if (hit) hintPreset = hit.id
         }
         const preset = hintPreset || eventPreset
           || (headerPreset && headerPreset !== DEFAULT_PRESET ? headerPreset : null)

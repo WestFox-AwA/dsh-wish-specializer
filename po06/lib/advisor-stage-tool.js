@@ -12,7 +12,7 @@ export const ADVISOR_STAGE_PARAMETERS={type:'object',additionalProperties:false,
  criteria:{type:'array',items:{type:'string'},description:'最多8个原任务结果检查点；插件生成稳定checkId，顾问只能按id更新'},
 }}
 export function registerAdvisorStageTool(scope,stages,{resolveAccess=async()=>({ok:false,reason:'stage-access-unavailable'})}={}) {
- return scope.tools.register({name:'advisor_stage',parameters:ADVISOR_STAGE_PARAMETERS,
+ return scope.tools.register({name:'advisor_stage',host:'independent',parameters:ADVISOR_STAGE_PARAMETERS,
   description:'顾问阶段契约管理（不调用模型、不修改工程文件）。复杂任务在依赖某项成果继续前define_stage，取得taskId/stageId/checkId，再consult_task定向复核。advance机械拒绝失败/缺证/过期阶段。status只返回当前任务；新任务start_task，旧任务归档保留不持续注入。不得把advance或局部通过当整个任务完成，不替用户接受失败。',
   // 出口收敛：宿主对返回值做无损 JSON 校验，不合规整条丢弃（同 consult_task，见 lossless-json.js）。
   execute:async(args,exec)=>toLosslessJson(await (async(args,exec)=>{
@@ -21,7 +21,8 @@ export function registerAdvisorStageTool(scope,stages,{resolveAccess=async()=>({
    if(!session?.id)return {ok:false,reason:'session-unavailable'}
    const access=await resolveAccess(session)
    if(!access?.ok)return {ok:false,reason:access?.reason || 'assist-off'}
-   const ctx={sessionId:String(session.id),root:session.header?.cwd,readEnabled:access.readTools===true}
+   const liveCwd=(()=>{try{return exec?.agent?.ctx?.get?.('workingDirectory')?.get?.(session)}catch{return null}})()
+   const ctx={sessionId:String(session.id),root:(typeof liveCwd==='string'&&liveCwd)?liveCwd:session.header?.cwd,readEnabled:access.readTools===true}
    if(args.action==='start_task') {
     const events=session.snapshotEvents?.() || []
     const event=events.filter(isRealUserInput).at(-1)

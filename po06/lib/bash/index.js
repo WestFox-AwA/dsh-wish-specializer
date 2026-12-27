@@ -148,7 +148,8 @@ export function apply(ctx, config, dependencies = {}) {
         ])
       } catch (error) { return '运行时模块不可用，命令未执行：' + String(error?.message || error) }
       const session = exec?.agent?.session
-      const root = [session?.header?.cwd, session?.meta?.cwd, exec?.cwd, process.cwd()].find(v => typeof v === 'string' && v)
+      const liveCwd = (() => { try { return exec?.agent?.ctx?.get?.('workingDirectory')?.get?.(session) } catch { return null } })()
+      const root = [liveCwd, session?.header?.cwd, session?.meta?.cwd, exec?.cwd, process.cwd()].find(v => typeof v === 'string' && v)
       const workspace = wsmod.createWorkspace({ hostRoot: root, bashRoot: bashRootFor(root) })
       const target = args.workdir ? wsmod.toBashPath(workspace, args.workdir) : { ok: true, hostPath: root }
       if (!target.ok) return '工作目录不可用：' + target.reason
