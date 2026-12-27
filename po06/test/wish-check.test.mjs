@@ -29,3 +29,43 @@ test('a broken runner becomes a fixed reason with the criterion kept',async()=>{
  const out=await def.execute({criterion:'构建通过',command:'npm run build'},{})
  assert.equal(out.ok,false);assert.equal(out.reason,'check-failed-to-run');assert.equal(out.criterion,'构建通过')
 })
+test('DSH 0.4 PTC path resolves bash via getRegistration instead of root-only execute()',async()=>{
+ let def=null,seenArgs=null,seenScope=null,effectRegistered=false
+ const agent={id:'ag-ptc'}
+ const ctx={logger:{warn(){}},on(){},inject(_n,cb){cb({
+  effect(fn){effectRegistered=true;return fn()},
+  tools:{
+   register(d){def=d;return ()=>{}},
+   getRegistration(name,scope){
+    seenScope=scope
+    if(name!=='bash')return undefined
+    return {
+     execute:async(callArgs)=>{seenArgs=callArgs;return 'passed\n[exit code: 0]'},
+     output:{render:(_a,v)=>[{type:'text',text:String(v)}]},
+    }
+   },
+   execute:async()=>{throw Error('UNKNOWN_TOOL: bash is not a PTC root entry')},
+  },
+ })}}
+ apply(ctx)
+ assert.equal(effectRegistered,true)
+ const out=await def.execute({criterion:'PTC 验收通过',command:'echo hi',timeoutMs:15000},{agent})
+ assert.equal(out.ok,true)
+ assert.equal(out.exitCode,0)
+ assert.equal(seenScope,agent)
+ assert.equal(seenArgs.command,'echo hi')
+ assert.equal(seenArgs.timeout,15)
+ assert.ok(out.tail.includes('passed'))
+})
+test('DSH 0.4 path reports check-failed-to-run when bash is not registered',async()=>{
+ let def=null
+ const ctx={logger:{warn(){}},on(){},inject(_n,cb){cb({
+  effect(fn){return fn()},
+  tools:{register(d){def=d;return ()=>{}},getRegistration(){return undefined}},
+ })}}
+ apply(ctx)
+ const out=await def.execute({criterion:'缺 bash 工具',command:'echo hi'},{})
+ assert.equal(out.ok,false)
+ assert.equal(out.reason,'check-failed-to-run')
+ assert.match(out.detail,/bash tool not registered/)
+})

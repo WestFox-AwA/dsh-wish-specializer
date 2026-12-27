@@ -1,7 +1,8 @@
 // Test port based on the host's Win32 Job Object primitives.
 // 与上一版的关键差别：终止靠作业句柄（Job），不靠 taskkill /T 的父链遍历——
 // 实测 MSYS 的 fork 会让 sleep.exe 脱离父链，taskkill /T 杀不掉它。
-import { openSync, closeSync, fstatSync, readSync } from "node:fs";
+import { openSync, closeSync, fstatSync, readSync, realpathSync } from "node:fs";
+import { createRequire } from "node:module";
 import { randomUUID } from "node:crypto";
 import { devNull } from "node:os";
 import { spawn as nodeSpawn, spawnSync } from "node:child_process";
@@ -40,6 +41,21 @@ async function loadWin32() {
     return { mod, via: "bare", tried };
   } catch (e) {
     tried.push("bare:" + String((e && e.code) || (e && e.message) || e).slice(0, 60));
+  }
+  const argv1 = process.argv && process.argv[1];
+  const bases = [];
+  if (argv1) {
+    bases.push(argv1);
+    try { const real = realpathSync(argv1); if (real && real !== argv1) bases.push(real); } catch { /* ignore */ }
+  }
+  for (const base of bases) {
+    try {
+      const resolved = createRequire(base).resolve("@deepseek-ai/dsh-win32-process");
+      const mod = await import(pathToFileURL(resolved).href);
+      return { mod, via: "require:" + base, tried };
+    } catch (e) {
+      tried.push("require:" + String((e && e.code) || (e && e.message) || "").slice(0, 40));
+    }
   }
   for (const root of candidateRoots()) {
     try {

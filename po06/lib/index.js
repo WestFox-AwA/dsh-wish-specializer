@@ -242,8 +242,15 @@ const optimizerRequests = new Map()
  *   · **不做 `chdir`/相对路径补全**：只认绝对路径；相对路径一律当"没解析到"。
  *   · 解析不到不是错误：调用方据此**一个工具都不派**（见 `readToolsFor`）。
  */
+/** DSH 0.4+ 动态工作目录与预设服务引用（由 apply 懒注入，卸载时清零）。 */
+let workingDirectoryService = null
+let agentPresetsService = null
+
 function resolveSessionCwd(session) {
   try {
+    const live = workingDirectoryService && typeof workingDirectoryService.get === 'function'
+      ? workingDirectoryService.get(session) : null
+    if (typeof live === 'string' && live && isAbsolute(live)) return live
     const cwd = session && session.header && session.header.cwd
     if (typeof cwd === 'string' && cwd && isAbsolute(cwd)) return cwd
     return null
@@ -457,14 +464,24 @@ export function registerPosixTool(ctx, report = {}, parametersSpec = POSIX_TOOL_
       //    这一步是事故的**检出器**：即使 ① 被删掉，坏 schema 也会在自检报告里留下
       //    objectRooted:false（挂 /po06/api/tools），而不是静默地把整个会话哑掉。
       try {
-        const readBack = typeof scope.tools.schemas === 'function' ? scope.tools.schemas() : null
-        const row = Array.isArray(readBack) ? readBack.find((r) => r && r.name === 'posix') : null
+        let row = null
+        let readBackReason = null
+        if (typeof scope.tools.getRegistration === 'function') {
+          row = scope.tools.getRegistration('posix') || null
+          if (!row) readBackReason = 'posix-not-in-table'
+        } else if (typeof scope.tools.schemas === 'function') {
+          const readBack = scope.tools.schemas()
+          row = Array.isArray(readBack) ? readBack.find((r) => r && r.name === 'posix') : null
+          if (!row) readBackReason = Array.isArray(readBack) ? 'posix-not-in-table' : 'no-schemas-api'
+        } else {
+          readBackReason = 'no-schemas-api'
+        }
         const wireType = row && row.parameters ? row.parameters.type : undefined
         step.schemaReadBack = {
           found: !!row,
           type: wireType === undefined ? null : wireType,
           objectRooted: wireType === 'object',
-          ...(row ? {} : { reason: Array.isArray(readBack) ? 'posix-not-in-table' : 'no-schemas-api' }),
+          ...(row ? {} : { reason: readBackReason }),
         }
       } catch (e) {
         step.schemaReadBack = { found: false, type: null, objectRooted: false, reason: 'read-back-threw:' + String((e && e.message) || e) }
@@ -485,6 +502,8 @@ export function registerPosixTool(ctx, report = {}, parametersSpec = POSIX_TOOL_
       gotTools: !!tools,
       hasRegister: !!(tools && typeof tools.register === 'function'),
       hasSchemas: !!(tools && typeof tools.schemas === 'function'),
+      hasGetRegistration: !!(tools && typeof tools.getRegistration === 'function'),
+      hasGetAll: !!(tools && typeof tools.getAll === 'function'),
       keys: tools ? Object.keys(tools).slice(0, 20) : null,
     }
     if (tools) doRegister({ tools }, 'direct')
@@ -522,8 +541,11 @@ let bashToolScope = null
 let hostCtxForBashSync = null
 
 /** 宿主工具表里当前有没有这个工具（实测）。取不到返回 null ＝未知，不要把未知当成"没有"。 */
-function toolPresentInTable(tools, name) {
+function toolPresentInTable(tools, name, agent) {
   try {
+    if (tools && typeof tools.getRegistration === 'function') {
+      return Boolean(tools.getRegistration(name, agent))
+    }
     if (tools && typeof tools.schemas === 'function') {
       const arr = tools.schemas()
       if (Array.isArray(arr)) return arr.some((x) => x && x.name === name)
@@ -725,24 +747,71 @@ let pluginConfig = {}
  * 只取注册表里的名字，不取说明、不取配置：名字是稳定的、短的、没有密钥；
  * 取不到就返回空数组——宁可少给，也不能让模型以为环境里有并不存在的能力。
  */
-function capabilitiesFor(sessionId, ctx) {
-  // 事实来源可以是这三个位置之一（不同宿主版本/装配顺序不同），取到就用，取不到就空。
-  const pick = (reg) => {
-    try {
-      if (!reg) return null
-      if (typeof reg.schemas === 'function') return reg.schemas()
-      if (typeof reg.list === 'function') return reg.list()
-      if (Array.isArray(reg)) return reg
-    } catch { /* 忽略 */ }
-    return null
-  }
-  let list = null
+/** DSH 0.4 PTC 预设下 `tools.getAll(agent)` 只列根工具 `run_code`；探测注册表时的已知工具名兜底清单。 */
+const KNOWN_TOOL_PROBES = [
+  'bash', 'pwsh', 'posix', 'read_file', 'write_file', 'edit_file', 'glob', 'grep',
+  'web_search', 'web_fetch', 'todo_write', 'ask_user_question',
+  'subagent', 'subagent_fork', 'subagent_send', 'subagent_wait', 'subagent_close',
+  'list_agents', 'list_subagent_models',
+  'wish_check', 'consult_task', 'advisor_stage', 'present', 'exit_plan_mode',
+  'goal_update', 'jobs_list', 'jobs_output', 'jobs_kill',
+  'schedule_create', 'schedule_list', 'schedule_delete', 'document_read',
+]
+
+/**
+ * 跨 DSH 0.2/0.3/0.4 列出当前作用域可见的工具定义。
+ * 0.4 下 `schemas()`/`list()` 已移除，优先走 `registrations.getAll` / `getAll` + `getRegistration` 探测。
+ */
+function listRegisteredTools(reg, agent) {
   try {
-    const ag = adapter.services && adapter.services.agents && typeof adapter.services.agents.get === 'function'
-      ? adapter.services.agents.get(String(sessionId || '')) : null
-    list = pick(ag && ag.ctx && ag.ctx.tools) || pick(ag && ag.ctx && typeof ag.ctx.get === 'function' ? ag.ctx.get('tools') : null)
+    if (!reg) return null
+    if (typeof reg.schemas === 'function') return reg.schemas()
+    if (typeof reg.list === 'function') return reg.list()
+    if (Array.isArray(reg)) return reg
+    const collected = []
+    const seen = new Set()
+    const push = (item) => {
+      if (!item || typeof item !== 'object') return
+      const n = item.name || (item.function && item.function.name)
+      if (typeof n !== 'string' || !n.trim() || seen.has(n)) return
+      seen.add(n)
+      collected.push(item)
+    }
+    if (reg.registrations && typeof reg.registrations.getAll === 'function') {
+      try {
+        const all = reg.registrations.getAll(agent)
+        if (Array.isArray(all)) for (const item of all) push(item)
+      } catch { /* 退回公开方法 */ }
+    }
+    if (typeof reg.getAll === 'function') {
+      try {
+        const rootEntries = reg.getAll(agent)
+        if (Array.isArray(rootEntries)) for (const item of rootEntries) push(item)
+      } catch { /* unscoped 无默认 root 时会抛 ToolRegistryUnavailableError */ }
+    }
+    if (typeof reg.getRegistration === 'function' && (collected.length === 0 || (collected.length === 1 && seen.has('run_code')))) {
+      for (const probe of KNOWN_TOOL_PROBES) {
+        try {
+          const def = reg.getRegistration(probe, agent)
+          if (def) push(def)
+        } catch { /* 单个探测失败跳过 */ }
+      }
+    }
+    return collected.length > 0 ? collected : null
   } catch { /* 忽略 */ }
-  if (!list && ctx && typeof ctx.get === 'function') { try { list = pick(ctx.get('tools')) } catch { /* 忽略 */ } }
+  return null
+}
+
+function capabilitiesFor(sessionId, ctx) {
+  let list = null
+  let ag = null
+  try {
+    ag = adapter.services && adapter.services.agents && typeof adapter.services.agents.get === 'function'
+      ? adapter.services.agents.get(String(sessionId || '')) : null
+    list = listRegisteredTools(ag && ag.ctx && ag.ctx.tools, ag)
+      || listRegisteredTools(ag && ag.ctx && typeof ag.ctx.get === 'function' ? ag.ctx.get('tools') : null, ag)
+  } catch { /* 忽略 */ }
+  if (!list && ctx && typeof ctx.get === 'function') { try { list = listRegisteredTools(ctx.get('tools'), ag || undefined) } catch { /* 忽略 */ } }
   if (!Array.isArray(list)) return []
   const seen = new Set()
   const out = []
@@ -1183,12 +1252,19 @@ function pickProviderModel(v) {
  * 这里直接问 sessionController / agentDefaultModel，拿到的是宿主当下的选择。
  */
 async function querySessionSelection(ctx, sid) {
-  // ① 宿主**此刻的待生效选择**就在投影里（宿主自己也是这么读的：
-  //    dsh-api-session-controller 用 sessionProjections.stateOf(agent.session,'modelSelection').pending）。
-  //    这条最准时：用户刚在输入框旁换了模型、消息还没发出去时，pending 已经是新值。
+  // ① DSH 0.4+ 官方 API：`agent.model.current()` 直接返回当前会话模型选择，不触发旧投影废弃告警。
+  let ag = null
   try {
-    const ag = adapter.services.agents && typeof adapter.services.agents.get === 'function'
+    ag = adapter.services.agents && typeof adapter.services.agents.get === 'function'
       ? adapter.services.agents.get(String(sid || '')) : null
+    if (ag && ag.model && typeof ag.model.current === 'function') {
+      const cur = await ag.model.current()
+      const picked = pickProviderModel(cur)
+      if (picked) return { p: picked, from: 'session' }
+    }
+  } catch { /* 读不到就回退旧版投影/服务 */ }
+  // ② 旧版兜底（DSH < 0.4）：读投影里的 pending 选择。
+  try {
     const svc = (ag && ag.ctx && typeof ag.ctx.get === 'function' ? ag.ctx.get('sessionProjections') : null)
       || (adapter.services && adapter.services.sessionProjections) || null
     if (ag && ag.session && svc && typeof svc.stateOf === 'function') {
@@ -1466,6 +1542,7 @@ class DshAdapter {
     this.readyResolvers = []
     this.ready = new Promise((resolve) => this.readyResolvers.push(resolve))
     this.projectionDisposer = null
+    this.projectionHandle = null
     this.projectionResolvers = []
     this.projectionReady = new Promise((resolve) => this.projectionResolvers.push(resolve))
     /** 政策快照（`po06.json` → policyFor）。见 `policyNow()` 的说明：**注入门禁要用它**。 */
@@ -1763,6 +1840,16 @@ class DshAdapter {
     if (Date.now() - last < 4000) return          // 每 4 秒最多问一次
     this._presetRefreshAt.set(key, Date.now())
     try {
+      // DSH 0.4+：优先通过 agentPresets + 活跃 agent 读取当前会话预设（sessionController.inspect 已移除）
+      const ag = this.agentFor(key)
+      const ap = agentPresetsService
+        || (ag && ag.ctx && typeof ag.ctx.get === 'function' ? ag.ctx.get('agentPresets') : null)
+      if (ag) {
+        const p = (ap && ag.session && typeof ap.presetForSession === 'function' ? ap.presetForSession(ag.session) : null)
+          || (ap && ag.ctx && typeof ap.composedPreset === 'function' ? ap.composedPreset(ag.ctx) : null)
+          || (ag.session && ag.session.header && ag.session.header.agentPreset)
+        if (typeof p === 'string' && p) { this.notePreset(key, p); return }
+      }
       const sc = this.services && this.services.sessionController
       if (!sc || typeof sc.inspect !== 'function') return
       const info = await sc.inspect(key)
@@ -2067,6 +2154,7 @@ class DshAdapter {
     try { if (typeof this.controlApiDisposer === 'function') this.controlApiDisposer() } catch { /* best effort */ }
     this.contextDisposer = null
     this.projectionDisposer = null
+    this.projectionHandle = null
     this.controlApiDisposer = null
   }
 }
@@ -2095,6 +2183,8 @@ export function apply(ctx, config) {
         try {
           const cm = scope.clientModules || scope.get('clientModules')
           const name = '@dsh-external/dsh-wish-specializer'
+          // DSH 0.4 ClientModuleRegistry 已自动发现包内 client，若已注册则无需旧版私有字段补刷。
+          if (typeof cm?.clientPath === 'function' && cm.clientPath(name)) return
           if (!cm?.pkgMeta || !cm?.dirty || typeof cm.flush !== 'function') return
           for (const key of cm.pkgMeta.keys()) {
             if (key === name || String(key).endsWith('\0' + name)) cm.pkgMeta.delete(key)
@@ -2144,11 +2234,25 @@ let syncAdvisorToolsRef=null
   const reviewFeedback=createAdvisorFeedback({stages:advisorStages,coverage:advisorCoverage})
   adapter.reviewFeedback=(agent,policy,context={})=>{
     const session=agent?.session||agent?.getSession?.(),events=session?.snapshotEvents?.()||[],human=events.filter(isRealUserInput).at(-1)
-    const note=session&&human?contributionMemory.feedback({sessionId:String(session.id),requestId:'human:'+String(human.seq),root:session.header?.cwd||context.root,enabled:policy?.injectPacket===true&&policy?.readTools===true,englishMode:policy?.englishMode===true,revisionMarker:revisionMarker(events)}):null
+    const note=session&&human?contributionMemory.feedback({sessionId:String(session.id),requestId:'human:'+String(human.seq),root:resolveSessionCwd(session)||context.root,enabled:policy?.injectPacket===true&&policy?.readTools===true,englishMode:policy?.englishMode===true,revisionMarker:revisionMarker(events)}):null
     return [reviewFeedback(agent,policy,context),renderContributionFeedback(note,policy?.englishMode===true)].filter(Boolean).join('\n\n')
   }
   ctx.effect(() => () => { adapter.reviewFeedback = null })
   ctx.effect(() => () => advisorProgress.dispose(), 'dsh-po06: advisor progress')
+  try { workingDirectoryService = ctx.get?.('workingDirectory') || null } catch { workingDirectoryService = null }
+  try {
+    ctx.inject(['workingDirectory'], scope => {
+      try { workingDirectoryService = scope.workingDirectory || null } catch { workingDirectoryService = null }
+      scope.effect(() => () => { workingDirectoryService = null }, 'dsh-po06: workingDirectory service')
+    })
+  } catch { /* 旧版宿主无 workingDirectory 服务，回退 session.header.cwd */ }
+  try { agentPresetsService = ctx.get?.('agentPresets') || null } catch { agentPresetsService = null }
+  try {
+    ctx.inject(['agentPresets'], scope => {
+      try { agentPresetsService = scope.agentPresets || null } catch { agentPresetsService = null }
+      scope.effect(() => () => { agentPresetsService = null }, 'dsh-po06: agentPresets service')
+    })
+  } catch { /* 旧版宿主或 headless 无 agentPresets 服务 */ }
   // 斜杠命令表：只有拿到它，才能确认名单里的命令**当前真的存在**（见 control-api 的 slashReview）。
   // 拿不到就 fail-closed（不拦截）——与改动前行为一致，不会因为我们报错。
   let commandsService = null
@@ -2325,9 +2429,22 @@ let syncAdvisorToolsRef=null
       ctx.inject(['sessionProjections'], (scope) => {
         try {
           adapter.services.sessionProjections = scope.sessionProjections
-          adapter.projectionDisposer = scope.sessionProjections.register(
+          const reg = scope.sessionProjections.register(
             createProjectionDefinition(projectionStats),
           )
+          // DSH 0.4+ `register()` 异步返回 `ProjectionHandle { stateOf, readerFor, dispose }`；
+          // 旧版同步返回卸载函数，此处兼容两种形态。
+          if (reg && typeof reg.then === 'function') {
+            reg.then((handle) => {
+              adapter.projectionHandle = handle
+              adapter.projectionDisposer = () => { try { return handle?.dispose?.() } catch { /* best effort */ } }
+            }, () => {})
+          } else if (typeof reg === 'function') {
+            adapter.projectionDisposer = reg
+          } else if (reg && typeof reg.dispose === 'function') {
+            adapter.projectionHandle = reg
+            adapter.projectionDisposer = () => { try { return reg.dispose() } catch { /* best effort */ } }
+          }
         } finally {
           adapter.markProjectionReady()
         }
@@ -2402,17 +2519,20 @@ let syncAdvisorToolsRef=null
     // 唯一可靠来源是输入区那个按钮当前显示的文案 ⇒ 宿主把"文案 ↔ id"的对照表给客户端。
     getPresets: async () => {
       // 真机（2026-10-19）：ctx.get('agentPresets') 拿到的是插件实例，不带 list()；
-      // 服务在 ctx.agentPresets 上，list() 是 async（见 docs/subsystems/core.md）。
-      const out = { ok: false, presets: [], debug: {} }
+      // 服务在 ctx.agentPresets / 懒注入的 agentPresetsService 上，list() 是 async。
+      const out = { ok: false, presets: [], defaultId: null, debug: {} }
       const now = Date.now()
       if (adapter._presetCache && now - adapter._presetCache.at < 60 * 1000) return adapter._presetCache.value
       try {
-        let svc = null
-        try { svc = (ctx && ctx.agentPresets) || null } catch (e) { out.debug.injectThrew = String((e && e.message) || e) }
+        let svc = agentPresetsService || null
+        if (!svc) {
+          try { svc = (ctx && ctx.agentPresets) || null } catch (e) { out.debug.injectThrew = String((e && e.message) || e) }
+        }
         if (!svc && typeof ctx.get === 'function') {
           try { svc = ctx.get('agentPresets') } catch { svc = null }
         }
         out.debug.hasAgentPresets = !!svc
+        if (svc && typeof svc.defaultId === 'string' && svc.defaultId) out.defaultId = svc.defaultId
         if (svc) {
           try {
             const proto = Object.getPrototypeOf(svc) || {}
@@ -2429,10 +2549,18 @@ let syncAdvisorToolsRef=null
         out.debug.listType = Array.isArray(list) ? 'array:' + list.length : typeof list
         if (Array.isArray(list)) {
           out.debug.sample = list[0] && typeof list[0] === 'object' ? Object.keys(list[0]).slice(0, 12) : null
-          out.presets = list.map((x) => ({
-            id: String((x && (x.id || x.presetId || x.agentPreset)) || ''),
-            name: String((x && (x.name || x.title || x.label || x.displayName)) || ''),
-          })).filter((x) => x.id)
+          out.presets = list.map((x) => {
+            const id = String((x && (x.id || x.presetId || x.agentPreset)) || '')
+            return {
+              id,
+              name: String((x && (x.name || x.title || x.label || x.displayName)) || ''),
+              isDefault: Boolean(x && x.isDefault === true) || Boolean(out.defaultId && id === out.defaultId),
+            }
+          }).filter((x) => x.id)
+          if (!out.defaultId) {
+            const defRow = out.presets.find((x) => x.isDefault)
+            if (defRow) out.defaultId = defRow.id
+          }
           out.ok = out.presets.length > 0
         }
       } catch (e) { out.debug.threw = String((e && e.message) || e) }
@@ -2441,9 +2569,31 @@ let syncAdvisorToolsRef=null
     },
     inspectPreset: async (sid) => {
       // 返回 { preset, debug }：debug 只在 ?debug=1 时透出（真机上"为什么没弹窗"必须能查）。
-      // ⚠ 不同版本/不同入口的 inspect 结果形状不一样（header / meta / session.header …），
-      //   2026-10-19 真机就是只读了 meta.agentPreset ⇒ 永远 null ⇒ 弹窗永远不出现。
       const out = { preset: null, debug: { inspect: 'ok', candidates: null, keys: null } }
+      const pick = (v) => (typeof v === 'string' && v ? v : null)
+      // ① DSH 0.4+ 优先通过活跃 agent + agentPresets 读取（sessionController.inspect 已不存在）
+      try {
+        const ag = adapter.agentFor(sid)
+        const ap = agentPresetsService
+          || (ag && ag.ctx && typeof ag.ctx.get === 'function' ? ag.ctx.get('agentPresets') : null)
+          || (typeof ctx.get === 'function' ? ctx.get('agentPresets') : null)
+        if (ag) {
+          const cands = {
+            'agentPresets.presetForSession': pick(ap && ag.session && typeof ap.presetForSession === 'function' ? ap.presetForSession(ag.session) : null),
+            'agentPresets.composedPreset': pick(ap && ag.ctx && typeof ap.composedPreset === 'function' ? ap.composedPreset(ag.ctx) : null),
+            'agent.session.header.agentPreset': pick(ag.session && ag.session.header && ag.session.header.agentPreset),
+          }
+          out.debug.candidates = cands
+          out.debug.eventCount = (ag.session && typeof ag.session.seq === 'number') ? ag.session.seq : null
+          const hit = Object.keys(cands).find((k) => cands[k])
+          if (hit) {
+            out.preset = cands[hit]
+            out.debug.from = hit
+            return out
+          }
+        }
+      } catch (e) { out.debug.agentPresetsThrew = String((e && e.message) || e) }
+      // ② 旧版兜底（DSH < 0.4）：sessionController.inspect
       const sc = adapter.services && adapter.services.sessionController
       if (!sc || typeof sc.inspect !== 'function') { out.debug.inspect = 'no-inspect'; return out }
       let info = null
@@ -2451,7 +2601,6 @@ let syncAdvisorToolsRef=null
         out.debug.inspect = 'threw:' + String((e && e.message) || e)
         return out
       }
-      const pick = (v) => (typeof v === 'string' && v ? v : null)
       const cands = {
         'info.agentPreset': pick(info && info.agentPreset),
         'info.header.agentPreset': pick(info && info.header && info.header.agentPreset),
@@ -2461,15 +2610,11 @@ let syncAdvisorToolsRef=null
       }
       out.debug.candidates = cands
       out.debug.keys = info && typeof info === 'object' ? Object.keys(info).slice(0, 24) : null
-      // 会话里已经有多少条事件：用来区分"全新会话"与"有历史的老会话"（pending 只该影响前者）
       out.debug.eventCount = (info && Array.isArray(info.events)) ? info.events.length : null
       const hit = Object.keys(cands).find((k) => cands[k])
       if (hit) {
         out.preset = cands[hit]
         out.debug.from = hit
-        // ⚠ **不要**回写事件表（2026-10-19 真机）：这里读到的是会话头（创建时的默认值），
-        //   一旦回写就会把"用户刚刚切换的预设"覆盖掉，连时间戳都被刷成当前时刻 ⇒
-        //   客户端永远看到 ptc、永远判成"没变化"。会话头只作为**兜底**值返回。
       }
       return out
     },
@@ -2521,15 +2666,15 @@ let syncAdvisorToolsRef=null
            */
           listTools: async () => {
             const tools = ctx.get('tools')
-            if (!tools || typeof tools.schemas !== 'function') return []
-            // 尽量取"当前 agent 作用域"的工具表；拿不到就退回全局（对我们这个工具两者一致）。
+            if (!tools) return []
             let scope = tools
+            let first = null
             try {
-              const agents = ctx.get('agents')
-              const first = agents && typeof agents.list === 'function' ? (agents.list() || [])[0] : null
-              if (first && first.ctx && first.ctx.tools && typeof first.ctx.tools.schemas === 'function') scope = first.ctx.tools
+              const agents = adapter.services.agents || ctx.get('agents')
+              first = agents && typeof agents.list === 'function' ? (agents.list() || [])[0] : null
+              if (first && first.ctx && first.ctx.tools) scope = first.ctx.tools
             } catch { /* 拿不到就用全局 */ }
-            const rows = scope.schemas()
+            const rows = listRegisteredTools(scope, first || undefined)
             return (Array.isArray(rows) ? rows : []).map((r) => (r && r.name) || String(r))
           },
           // 注册现场（成没成/哪条路/失败原因/服务形状）——探针把它一起回出来
@@ -2745,7 +2890,9 @@ let syncAdvisorToolsRef=null
               sessionHistory.observe(sid, event)
             }
             if (sid) {
-              const cwd = resolveSessionCwd(session)
+              const eventCwd = event && event.type === 'workspace-root/change' && event.data && typeof event.data.cwd === 'string' && isAbsolute(event.data.cwd)
+                ? event.data.cwd : null
+              const cwd = eventCwd || resolveSessionCwd(session)
               if (cwd) sessionHistory.setCwd(sid, cwd)
             }
           } catch { /* 观测是旁路，绝不打断会话 */ }
@@ -3054,7 +3201,10 @@ let syncAdvisorToolsRef=null
 
       // 7) 客户端视图（wire）
       try {
-        const snap = adapter.services.sessionProjections.snapshot(session)
+        const spRead = adapter.services.sessionProjections
+        const snap = typeof spRead?.getProjections === 'function'
+          ? spRead.getProjections(session)
+          : spRead?.snapshot?.(session)
         report.steps.wireView = snap && snap.values ? snap.values[PROJECTION_KEY] : null
       } catch (e) { report.steps.wireView = 'error: ' + String((e && e.message) || e) }
 
@@ -3073,10 +3223,15 @@ let syncAdvisorToolsRef=null
           : null,
       }
 
-      // 9) 恢复验证：checkpoint → restore() 重建
+      // 9) 恢复验证：checkpoint → restore() 重建（DSH 0.4 已移除 checkpoint/restore，特征检测后按需跳过）
       const sp = adapter.services.sessionProjections
+      const hasLegacyCheckpoint = typeof sp?.checkpoint === 'function' && typeof sp?.restore === 'function'
       let cp = null
-      try { cp = sp.checkpoint(session) } catch (e) { report.steps.checkpointError = String((e && e.message) || e) }
+      if (hasLegacyCheckpoint) {
+        try { cp = sp.checkpoint(session) } catch (e) { report.steps.checkpointError = String((e && e.message) || e) }
+      } else {
+        report.steps.checkpointSkipped = 'dsh-0.4-removed-checkpoint-restore'
+      }
       report.steps.checkpointRow = cp && cp[PROJECTION_KEY]
         ? { ver: cp[PROJECTION_KEY].ver, seq: cp[PROJECTION_KEY].seq, revision: cp[PROJECTION_KEY].val && cp[PROJECTION_KEY].val.revision }
         : null
@@ -3103,61 +3258,67 @@ let syncAdvisorToolsRef=null
       // 9c) restore()：用 checkpoint + 全部事件冷读重建，断言与在线状态一致
       const events = typeof session.snapshotEvents === 'function' ? session.snapshotEvents() : []
       report.steps.eventCount = Array.isArray(events) ? events.length : 'not-array:' + typeof events
-      // 9c-1) 全量 checkpoint（与宿主真实启动路径一致：所有注册单元一起恢复）
-      // 注意：restore() 返回的 snapshot.values 是 **wire 视图**；完整状态在 out.checkpoint[key].val。
-      try {
-        const out = sp.restore(cp, events, 0, session.header, session.inheritedEventCount)
-        const view = out && out.snapshot && out.snapshot.values ? out.snapshot.values[PROJECTION_KEY] : undefined
-        const restoredState = out && out.checkpoint && out.checkpoint[PROJECTION_KEY]
-          ? out.checkpoint[PROJECTION_KEY].val : undefined
-        const live = adapter.intentStateOf(session)
-        report.steps.restore = {
-          mode: 'full-checkpoint',
-          asOfSeq: out && out.snapshot ? out.snapshot.asOfSeq : null,
-          wireView: view || null,
-          restoredStatePresent: Boolean(restoredState),
-          restoredRevision: restoredState ? restoredState.revision : null,
-          liveRevision: live ? live.revision : null,
-          revisionsMatch: Boolean(restoredState && live && restoredState.revision === live.revision),
-          itemsMatch: Boolean(restoredState && live
-            && JSON.stringify(restoredState.items) === JSON.stringify(live.items)),
-          restoredItems: restoredState ? restoredState.items.map((i) => ({ id: i.id, kind: i.kind, status: i.status })) : null,
-          liveItems: live ? live.items.map((i) => ({ id: i.id, kind: i.kind, status: i.status })) : null,
-          refreshedRowKeys: out && out.checkpoint ? Object.keys(out.checkpoint).length : null,
+      if (hasLegacyCheckpoint) {
+        // 9c-1) 全量 checkpoint（与宿主真实启动路径一致：所有注册单元一起恢复）
+        // 注意：restore() 返回的 snapshot.values 是 **wire 视图**；完整状态在 out.checkpoint[key].val。
+        try {
+          const out = sp.restore(cp, events, 0, session.header, session.inheritedEventCount)
+          const view = out && out.snapshot && out.snapshot.values ? out.snapshot.values[PROJECTION_KEY] : undefined
+          const restoredState = out && out.checkpoint && out.checkpoint[PROJECTION_KEY]
+            ? out.checkpoint[PROJECTION_KEY].val : undefined
+          const live = adapter.intentStateOf(session)
+          report.steps.restore = {
+            mode: 'full-checkpoint',
+            asOfSeq: out && out.snapshot ? out.snapshot.asOfSeq : null,
+            wireView: view || null,
+            restoredStatePresent: Boolean(restoredState),
+            restoredRevision: restoredState ? restoredState.revision : null,
+            liveRevision: live ? live.revision : null,
+            revisionsMatch: Boolean(restoredState && live && restoredState.revision === live.revision),
+            itemsMatch: Boolean(restoredState && live
+              && JSON.stringify(restoredState.items) === JSON.stringify(live.items)),
+            restoredItems: restoredState ? restoredState.items.map((i) => ({ id: i.id, kind: i.kind, status: i.status })) : null,
+            liveItems: live ? live.items.map((i) => ({ id: i.id, kind: i.kind, status: i.status })) : null,
+            refreshedRowKeys: out && out.checkpoint ? Object.keys(out.checkpoint).length : null,
+          }
+        } catch (e) {
+          report.steps.restore = {
+            mode: 'full-checkpoint',
+            error: String((e && e.message) || e),
+            stack: String((e && e.stack) || '').split('\n').slice(0, 6).join(' | ').slice(0, 600),
+          }
         }
-      } catch (e) {
-        report.steps.restore = {
-          mode: 'full-checkpoint',
-          error: String((e && e.message) || e),
-          stack: String((e && e.stack) || '').split('\n').slice(0, 6).join(' | ').slice(0, 600),
+        // 9c-2) 只带本单元的 checkpoint（隔离"其它单元在折叠我的事件时抛错"这一可能原因）
+        try {
+          const only = {}
+          if (cp && cp[PROJECTION_KEY]) only[PROJECTION_KEY] = cp[PROJECTION_KEY]
+          const out2 = sp.restore(only, events, 0, session.header, session.inheritedEventCount)
+          const st2 = out2 && out2.checkpoint && out2.checkpoint[PROJECTION_KEY]
+            ? out2.checkpoint[PROJECTION_KEY].val : undefined
+          const live = adapter.intentStateOf(session)
+          report.steps.restoreOnlyMine = {
+            restoredStatePresent: Boolean(st2),
+            restoredRevision: st2 ? st2.revision : null,
+            liveRevision: live ? live.revision : null,
+            revisionsMatch: Boolean(st2 && live && st2.revision === live.revision),
+            itemsMatch: Boolean(st2 && live && JSON.stringify(st2.items) === JSON.stringify(live.items)),
+            restoredItems: st2 ? st2.items.map((i) => ({ id: i.id, kind: i.kind, status: i.status })) : null,
+          }
+        } catch (e) {
+          report.steps.restoreOnlyMine = {
+            error: String((e && e.message) || e),
+            stack: String((e && e.stack) || '').split('\n').slice(0, 6).join(' | ').slice(0, 600),
+          }
         }
-      }
-      // 9c-2) 只带本单元的 checkpoint（隔离"其它单元在折叠我的事件时抛错"这一可能原因）
-      try {
-        const only = {}
-        if (cp && cp[PROJECTION_KEY]) only[PROJECTION_KEY] = cp[PROJECTION_KEY]
-        const out2 = sp.restore(only, events, 0, session.header, session.inheritedEventCount)
-        const st2 = out2 && out2.checkpoint && out2.checkpoint[PROJECTION_KEY]
-          ? out2.checkpoint[PROJECTION_KEY].val : undefined
-        const live = adapter.intentStateOf(session)
-        report.steps.restoreOnlyMine = {
-          restoredStatePresent: Boolean(st2),
-          restoredRevision: st2 ? st2.revision : null,
-          liveRevision: live ? live.revision : null,
-          revisionsMatch: Boolean(st2 && live && st2.revision === live.revision),
-          itemsMatch: Boolean(st2 && live && JSON.stringify(st2.items) === JSON.stringify(live.items)),
-          restoredItems: st2 ? st2.items.map((i) => ({ id: i.id, kind: i.kind, status: i.status })) : null,
-        }
-      } catch (e) {
-        report.steps.restoreOnlyMine = {
-          error: String((e && e.message) || e),
-          stack: String((e && e.stack) || '').split('\n').slice(0, 6).join(' | ').slice(0, 600),
-        }
+      } else {
+        report.steps.restore = { skipped: true, reason: 'dsh-0.4-removed-checkpoint-restore' }
+        report.steps.restoreOnlyMine = { skipped: true, reason: 'dsh-0.4-removed-checkpoint-restore' }
       }
 
       // 10) 卸载后不可读
-      try { adapter.projectionDisposer() } catch { /* best effort */ }
+      try { if (typeof adapter.projectionDisposer === 'function') await adapter.projectionDisposer() } catch { /* best effort */ }
       adapter.projectionDisposer = null
+      adapter.projectionHandle = null
       report.steps.afterDispose = { stateOfIsUndefined: adapter.intentStateOf(session) === undefined }
 
       report.ok = report.steps.init.ok === true
@@ -3166,7 +3327,7 @@ let syncAdvisorToolsRef=null
         && report.steps.inFlightRejected.ok === false
         && report.steps.identityRejected.ok === false
         && report.steps.identityRejected.code === 'UNAUTHORIZED_KIND'
-        && Boolean(report.steps.restoreOnlyMine && report.steps.restoreOnlyMine.revisionsMatch === true)
+        && (!hasLegacyCheckpoint || Boolean(report.steps.restoreOnlyMine && report.steps.restoreOnlyMine.revisionsMatch === true))
         && report.steps.afterDispose.stateOfIsUndefined === true
       report.verdict = report.ok
         ? 'PASS: 投影接线 + 三闸门 + checkpoint/restore 一致性 + 卸载即净'

@@ -49,9 +49,10 @@ t('**多帧拼接**必须全部解出来（只解第一帧是静默残缺）', (
   eq(r.bad, 0, '无坏帧')
   const evs = parseEvents(r.text)
   eq(evs.map((e) => e.type), ['a', 'b', 'c'], '三行事件都在')
-  // 对照：只解一次会得到什么（说明这个测试挡的是什么）
+  // 对照：旧版 Node 22 的 zstdDecompressSync 只解第一帧（1 行），DSH 0.4 要求的 Node 24.22+ 已支持多帧（3 行）；
+  // 无论宿主 Node 版本如何，decodeAllFrames 都必须稳定解出全部 3 帧。
   const partial = parseEvents(zlib.zstdDecompressSync(two).toString('utf8'))
-  eq(partial.length, 1, '对照：整份丢给 zstdDecompressSync 只得到 1 行')
+  ok(partial.length === 1 || partial.length === 3, '对照：zstdDecompressSync 应返回 1 行（旧 Node）或 3 行（Node 24.22+），实得 ' + partial.length)
 })
 
 t('单帧也要正常工作', () => {
