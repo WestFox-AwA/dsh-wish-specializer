@@ -5692,10 +5692,14 @@ const useStatus = (sessionId) => usePoll(React.useCallback(
         } catch (e) { /* 参数还没流完：不猜，退回空串 */ }
         return ''
       }
-      /** 从 block 里取「结果正文」。 */
+      /** 从 block 里取「结果正文」（DSH 0.4 将已结算文本放在 block.content 数组，同 BashToolRow）。 */
       const posixOutputOf = (props) => {
         const b = props && props.block
         if (!b) return ''
+        if (Array.isArray(b.content)) {
+          const texts = b.content.filter((p) => p && p.type === 'text' && typeof p.text === 'string').map((p) => p.text)
+          if (texts.length > 0) return texts.join('\n')
+        }
         if (typeof b.value === 'string') return b.value
         if (b.value && typeof b.value.output === 'string') return b.value.output
         if (typeof b.text === 'string') return b.text
@@ -5788,7 +5792,8 @@ const useStatus = (sessionId) => usePoll(React.useCallback(
         : ControlBar(props)
       mount('conversation.input.left', 'prompt-optimizer', 20, ControlBarSafe)
       mount('shell.overlay', NS + '-panel', 40, () => null)   // 面板本体在控件栏里渲染；这一条保证浮层槽可用
-      mount('settings.plugins.tab', NS, 40, SettingsTab)
+      // DSH 0.4 移除了 settings.plugins.tab；插件配置页统一挂在 keyed 槽 plugins.bundle.config（key 为包名）。
+      mountKeyed('plugins.bundle.config', '@dsh-external/dsh-wish-specializer', SettingsTab)
       // ⑤ 「本次注入」卡片：挂宿主的 **commandview** 子槽（按命令名分发，/vmake 同款机制）。
       //    行锚是宿主已知的 command/run + command/done 事件（插件写安全），正文来自插件内存。
       mountKeyed('conversation.chat.commandview', INJECTION_COMMAND, InjectionCommandCard)

@@ -65,9 +65,9 @@ t('package.json 声明了 dsh.client，且 exports["./client"] 指向客户端�
   const rel = typeof exp === 'string' ? exp : exp.default
   eq(rel, './lib/client.js', 'exports["./client"] 必须指向 ./lib/client.js')
   ok(pkg.exports['./cordis.patch.yml'], 'bundle 层也要能被解析（与 0.5 的可用样本一致）')
-  ok(Array.isArray(c.inject) && c.inject.includes('@deepseek-ai/dsh-client-runtime')
-    && c.inject.includes('@deepseek-ai/dsh-client-ui-slots'),
-  'inject 必须是宿主提供的客户端包名（照 0.5 的可用样本），不是服务名：' + JSON.stringify(c.inject))
+  ok(Array.isArray(c.inject) && c.inject.includes('@deepseek-ai/dsh-client-ui-slots')
+    && !c.inject.includes('@deepseek-ai/dsh-client-runtime') && !c.immediately,
+  'inject 必须是宿主提供的客户端包名且不含已移除的 dsh-client-runtime / immediately：' + JSON.stringify(c))
   const declared = /exports\.inject\s*=\s*\[([^\]]*)\]/.exec(src)
   ok(declared, '客户端必须导出 inject')
   ok(/slots/.test(declared[1]), '客户端 inject 里要有 slots：' + declared[1])
@@ -351,10 +351,11 @@ t('P11 前置拦截：捕获阶段接管、没有放行通道就不拦、失败�
   ok(/data-po06-seen/.test(src) && /data-po06-lastpass/.test(src), '必须暴露"看见几个事件/最后一次为什么放行"')
 })
 
-t('控件栏挂在 conversation.input.left（id=prompt-optimizer, order=20），浮层与设置页不动', () => {
+t('控件栏挂在 conversation.input.left（id=prompt-optimizer, order=20），浮层与插件配置页就位', () => {
   ok(src.includes("'conversation.input.left'"), '输入区左侧的控件栏（P10：对齐 0.5 的操作形态）')
   ok(src.includes("'shell.overlay'"), '浮层槽')
-  ok(src.includes("'settings.plugins.tab'"), '设置页')
+  ok(src.includes("'plugins.bundle.config'"), 'DSH 0.4 插件详情配置页')
+  ok(!src.includes("'settings.plugins.tab'"), '不再挂载 DSH 0.4 已移除的 settings.plugins.tab')
   // 旧的小胶囊**不再挂载**（"胶囊 + 一排控件"同时出现只会更乱）
   ok(!/mount\('conversation\.input\.dock'/.test(src), '不再挂载 conversation.input.dock')
   ok(/mount\('conversation\.input\.left',\s*'prompt-optimizer',\s*20,/.test(src),
@@ -480,14 +481,13 @@ t('崩溃回归③：有 locale 服务时按它定语言，并订阅切换', () 
   eq(mod.__debug.locale(), 'en', 'DSH 语言为 en ⇒ 界面语言 en')
 })
 
-t('功能：apply 真的注册了七个座位（3 个 list 插槽 + 4 个 keyed 视图），且释放函数真的能摘掉它们', () => {
+t('功能：apply 真的注册了七个座位（2 个 list 插槽 + 5 个 keyed 视图），且释放函数真的能摘掉它们', () => {
   const { calls, dispose, fakeWindow } = loadClientModule()
   const registered = calls.filter((c) => c.def).map((c) => c.def.name)
-  // P10：控件从 `conversation.input.dock` 搬到 `conversation.input.left`（挂载点换了，数量不变）
-  // 2026-09-24：**多了一个 keyed 座位** `tool.call.toolview`（key=`posix`）——
-  // 用户要求"要能一眼看出用的是虚拟工具"，而宿主把 terminal 卡统一渲染成"运行命令"。
-  eq(registered, ['conversation.input.left', 'shell.overlay', 'settings.plugins.tab', 'conversation.chat.commandview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview'],
+  eq(registered, ['conversation.input.left', 'shell.overlay', 'plugins.bundle.config', 'conversation.chat.commandview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview'],
     '七个座位都必须被真的注册')
+  const cfg = calls.filter((c) => c.def && c.def.name === 'plugins.bundle.config')[0]
+  eq(cfg.def.key, pkg.name, 'plugins.bundle.config 的 key 必须等于包名')
   const bar = calls.filter((c) => c.def && c.def.name === 'conversation.input.left')[0]
   eq([bar.def.id, bar.def.order], ['prompt-optimizer', 20], "控件栏必须是 id='prompt-optimizer' / order=20")
   const keyed = calls.filter((c) => c.def && c.def.name === 'tool.call.toolview')[0]
@@ -666,9 +666,13 @@ t('顾问专用卡片：嵌套结果取 content，摘要始终可见，过程与
 })
 
 t('虚拟 POSIX 卡片：注册了 keyed 视图，带专属图标与徽标，且缺字段不崩', () => {
-  const { calls } = loadClientModule()
-  const cell = calls.filter((c) => c.def && c.def.name === 'tool.call.toolview')[0]
-  ok(cell, '必须注册 tool.call.toolview')
+  const reactTree = {
+    createElement: (type, props, ...children) => ({ type, props, children }), Fragment: 'Fragment',
+    useState: (v) => [v, () => {}], useEffect: () => {}, useCallback: (f) => f, useMemo: (f) => f(),
+  }
+  const { calls } = loadClientModule(undefined, reactTree)
+  const cell = calls.filter((c) => c.def && c.def.name === 'tool.call.toolview' && c.def.key === 'posix')[0]
+  ok(cell, '必须注册 tool.call.toolview (key=posix)')
   eq(typeof cell.Comp, 'function', '要带组件')
   // ⚠ 不许写死本机绝对路径：那样只有作者机器上能过（CI 首跑就是这么红的）。用上面已派生的 CLIENT。
   const src = readFileSync(CLIENT, 'utf8')
@@ -677,6 +681,23 @@ t('虚拟 POSIX 卡片：注册了 keyed 视图，带专属图标与徽标，且
   ok(/posix-tool/.test(src), '要带 data-po06=posix-tool 锚点（真机可核对渲染）')
   ok(/不经过 PowerShell|纯 JS/.test(src), '要说明它是插件内执行、不经过 PowerShell')
   ok(/posixCommandOf/.test(src) && /posixOutputOf/.test(src), '命令与输出要有取数函数（字段缺失要能兜住）')
+  // DSH 0.4 ToolResultNode 将输出文本放在 block.content 数组，posixOutputOf 必须能读出来而非显示 "(no output)"
+  const rendered = cell.Comp({
+    phase: 'done',
+    block: {
+      call: { argsRaw: JSON.stringify({ command: 'ls -la' }) },
+      content: [{ type: 'text', text: 'line1' }, { type: 'text', text: 'line2' }],
+    },
+  })
+  const flatText = (node) => {
+    if (node == null || typeof node === 'boolean') return ''
+    if (typeof node === 'string' || typeof node === 'number') return String(node)
+    if (Array.isArray(node)) return node.map(flatText).join('')
+    if (typeof node === 'object') return [flatText(node.children), flatText(node.props && node.props.children)].join('')
+    return ''
+  }
+  const outText = flatText(rendered)
+  ok(outText.includes('line1') && outText.includes('line2'), 'PosixToolRow 必须解析 block.content 文本块：' + outText)
 })
 
 // ── ③ 语言：只来自 DSH 的 locale 服务，且**切了就换**（2026-09-22 用户要求 + 一次真机缺陷）──

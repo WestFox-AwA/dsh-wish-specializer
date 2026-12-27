@@ -2,6 +2,41 @@
 
 本项目版本号遵循 `0.x` 阶段的语义化：`0.<minor>.<patch>`；预发布版本带 `-beta.N` 后缀（面板中显示为 `0.3.0beta1`）。
 
+## 未发布（版本号待定）— 适配 DSH `0.4.0-rc.1` 宿主与客户端契约
+
+> 本节**尚未发布**，也没有对应 tag：`v0.9.4` 之后面向 DSH `0.4.0-rc.1` 的适配改动。按 `docs/RELEASING.md`
+> 第 1 步，版本号在发布时由维护者确定，本次改动不预先占用版本号。
+
+### 预设与包清单
+
+- **Wish 预设迁移到 DSH 0.4 PTC 注册器与子代理配置**（同步更新 `po06/cordis.patch.yml` 与 `po06/presets/wish.patch.yml`）：
+  - 将已移除的 `tool-presentation`（`@deepseek-ai/dsh-agent-tool-presentation`）替换为 `tool-registry-ptc`（`@deepseek-ai/dsh-tool-registry-ptc`），解决 `0.4.0-rc.1` 启动审计将 Wish 预设标记为 `broken` 的问题。
+  - 拆平旧 `delegation` 组，移除已废弃/删除的 `isolate: { workflowEngine: true }`、`workflow-ptc`、`tool-workflow`、`tool-ralph`、`tool-subagent-codex`、`tool-subagent-claude-code` 及 `backgroundMode`；将 `tool-subagent` 更新为 `modelSelection: true` + `modelDiscovery: true`，`tool-subagent-control` 更新为 `interrupt: false`。
+  - 保持 Wish 特色设定不变（关闭技能目录、`tool-result-pruner` `2048/1024/256`、保留 `tool-wish-check`）。
+- **包清单与客户端声明对齐**（`po06/package.json` 与根薄壳 `package.json` 同步）：
+  - `engines.dsh` 抬升至 `>=0.4.0-rc.1`（因 `preset-wish` 依赖 0.4 的 `@deepseek-ai/dsh-tool-registry-ptc`），**包 `version` 保持不变留待维护者发版时决定**。
+  - 清理 `dsh.client.inject` 中已不存在的 `@deepseek-ai/dsh-client-runtime`，移除核心阶段专用标记 `immediately: true`。
+
+### 宿主运行时
+
+- **修复 `wish_check` 在 DSH 0.4 PTC 下必败（P0）**：`tools.execute()` 在 0.4 已改为批次签名且 PTC 根仅派发 `run_code`。改为优先通过 `scope.tools.getRegistration('bash', exec?.agent)` 直接取当前作用域可见的 `bash` 定义执行并渲染输出（透传 `timeoutMs`），使用 `scope.effect` 管理注册生命周期，保留旧版 `tools.execute()` 兜底。
+- **适配移除的 `tools.schemas()` / `tools.list()`**：`capabilitiesFor`、`/po06/api/tools`、`toolPresentInTable` 与 `registerPosixTool` schema 回读改为支持 DSH 0.4 `getRegistration` / `getAll`（含 PTC 下 MCP 工具发现），不再恒返回空列表或 `no-schemas-api`。
+- **替换不存在的 `sessionController.inspect()` 与废弃 `sessionProjections.stateOf()`**：
+  - 当前会话模型查询优先读取 `agent.model.current()`，不再触发 `sessionProjections.stateOf` 废弃告警。
+  - 预设检测（`refreshSessionPreset` / `inspectPreset`）优先读取 `agentPresets.presetForSession` 与 `composedPreset`，并从 `agentPresets` 动态读取默认预设（0.4 默认已切换为 `standard`）替代硬编码 `'ptc'`。
+- **接入动态工作目录服务 `workingDirectory`**：`resolveSessionCwd`、`bash`、`advisor_stage` 与 `reviewFeedback` 优先读取 `workingDirectory.get(session)`，并在 `workspace-root/change` 事件时同步刷新会话目录。
+- **适配 `sessionProjections` 异步 `ProjectionHandle`**：兼容 `register()` 返回 `Promise<ProjectionHandle>` 的卸载，并在自检路径中改用 `getProjections` 与特征检测 `checkpoint`/`restore`。
+- **其余加固**：为 `consult_task` 与 `advisor_stage` 显式声明 `host: 'independent'`；`clientModules` 已自动注册时跳过旧版私有字段补刷；`pg-jobport.mjs` 增加 `createRequire(process.argv[1]).resolve('@deepseek-ai/dsh-win32-process')` 解析路径。
+
+### 客户端界面
+
+- **修复设置页在 DSH 0.4 插件管理页不可见**：将已移除的 `settings.plugins.tab` 迁移至 0.4 官方 keyed 槽位 `plugins.bundle.config`（`key: '@dsh-external/dsh-wish-specializer'`）。
+- **修复 `PosixToolRow` 输出显示 `(no output)`**：参照 `BashToolRow` 为 `posixOutputOf` 补充 `block.content` 文本块数组提取逻辑。
+
+### 回归测试
+
+- 更新 `preset-wish.test.mjs`、`preset-packaging.test.mjs`、`wish-check.test.mjs`、`client-file.test.mjs` 及 `mutate-check.cjs` 锚点，并新增 `po06/test/dsh-04-compat.test.mjs` 覆盖上述 DSH 0.4 宿主契约。
+
 ## 0.9.4（修复 Wish 预设加载）
 
 - 移除 Wish 预设在发布补丁和独立片段里对宿主未导出的 `@deepseek-ai/dsh-tool-subagent-control/list-agents` 的重复引用，修复 DSH 桌面端打开预设时的 `ERR_PACKAGE_PATH_NOT_EXPORTED`（[#55](https://github.com/WestFox-AwA/dsh-wish-specializer/issues/55)）。原有根入口照常注册 `list_agents`。
