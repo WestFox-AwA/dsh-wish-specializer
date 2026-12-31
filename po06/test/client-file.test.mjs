@@ -65,9 +65,10 @@ t('package.json 声明了 dsh.client，且 exports["./client"] 指向客户端�
   const rel = typeof exp === 'string' ? exp : exp.default
   eq(rel, './lib/client.js', 'exports["./client"] 必须指向 ./lib/client.js')
   ok(pkg.exports['./cordis.patch.yml'], 'bundle 层也要能被解析（与 0.5 的可用样本一致）')
-  ok(Array.isArray(c.inject) && c.inject.includes('@deepseek-ai/dsh-client-runtime')
-    && c.inject.includes('@deepseek-ai/dsh-client-ui-slots'),
-  'inject 必须是宿主提供的客户端包名（照 0.5 的可用样本），不是服务名：' + JSON.stringify(c.inject))
+  ok(Array.isArray(c.inject) && c.inject.includes('@deepseek-ai/dsh-client-ui-slots'),
+  'inject 必须是宿主真实提供的客户端包名，不是服务名：' + JSON.stringify(c.inject))
+  ok(!c.inject.includes('@deepseek-ai/dsh-client-runtime'),
+  '0.2.2–0.4 都没有 dsh-client-runtime 这个包，不能继续挂一个不存在的 inject')
   const declared = /exports\.inject\s*=\s*\[([^\]]*)\]/.exec(src)
   ok(declared, '客户端必须导出 inject')
   ok(/slots/.test(declared[1]), '客户端 inject 里要有 slots：' + declared[1])
@@ -96,7 +97,7 @@ t('功能：更新实例抢走 token 后，旧实例的**重挂**不再注册（
   const win = {}                            // ← 两个实例必须看**同一个** window
   const first = loadClientModule(win)       // 第一个实例（模拟 HMR 前的旧实例）
   // P10：挂载点从 `conversation.input.dock` **搬到** `conversation.input.left`（原来是"新增一个"，
-  // 现在是"换过去"，所以总数仍是 3：input.left + shell.overlay + settings.plugins.tab）
+  // 现在是"换过去"，所以总数仍是 3：input.left + shell.overlay + settings.section）
   eq(first.calls.filter((c) => c.def).length, 7, '第一个实例先注册了 7 个')
   const second = loadClientModule(win)      // 第二个实例抢注 token
   eq(second.calls.filter((c) => c.def).length, 7, '第二个实例也注册 7 个（最新获胜）')
@@ -354,7 +355,9 @@ t('P11 前置拦截：捕获阶段接管、没有放行通道就不拦、失败�
 t('控件栏挂在 conversation.input.left（id=prompt-optimizer, order=20），浮层与设置页不动', () => {
   ok(src.includes("'conversation.input.left'"), '输入区左侧的控件栏（P10：对齐 0.5 的操作形态）')
   ok(src.includes("'shell.overlay'"), '浮层槽')
-  ok(src.includes("'settings.plugins.tab'"), '设置页')
+  ok(src.includes("'settings.section'"), '设置页（0.3/0.4 必须走 settings.section，旧 tab 槽已删除）')
+  ok(!src.includes("'settings.plugins.tab'"), '不能再使用 0.3/0.4 已删除的 settings.plugins.tab')
+  ok(/mount\('settings\.section',\s*NS,\s*40,\s*SettingsTab,\s*\{\s*label:/.test(src), '设置页要带 settings.section 的导航标签')
   // 旧的小胶囊**不再挂载**（"胶囊 + 一排控件"同时出现只会更乱）
   ok(!/mount\('conversation\.input\.dock'/.test(src), '不再挂载 conversation.input.dock')
   ok(/mount\('conversation\.input\.left',\s*'prompt-optimizer',\s*20,/.test(src),
@@ -486,7 +489,7 @@ t('功能：apply 真的注册了七个座位（3 个 list 插槽 + 4 个 keyed 
   // P10：控件从 `conversation.input.dock` 搬到 `conversation.input.left`（挂载点换了，数量不变）
   // 2026-09-24：**多了一个 keyed 座位** `tool.call.toolview`（key=`posix`）——
   // 用户要求"要能一眼看出用的是虚拟工具"，而宿主把 terminal 卡统一渲染成"运行命令"。
-  eq(registered, ['conversation.input.left', 'shell.overlay', 'settings.plugins.tab', 'conversation.chat.commandview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview'],
+  eq(registered, ['conversation.input.left', 'shell.overlay', 'settings.section', 'conversation.chat.commandview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview'],
     '七个座位都必须被真的注册')
   const bar = calls.filter((c) => c.def && c.def.name === 'conversation.input.left')[0]
   eq([bar.def.id, bar.def.order], ['prompt-optimizer', 20], "控件栏必须是 id='prompt-optimizer' / order=20")

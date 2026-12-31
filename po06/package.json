@@ -23,11 +23,14 @@
     "./check": {
       "default": "./lib/wish-check.js"
     },
+    "./executor": {
+      "default": "./lib/wish-executor.js"
+    },
     "./cordis.patch.yml": "./cordis.patch.yml",
     "./package.json": "./package.json"
   },
   "engines": {
-    "dsh": ">=0.2.2-rc.1"
+    "dsh": ">=0.2.2-rc.1 <0.5.0"
   },
   "peerDependencies": {
     "cordis": ">=4.0.0-rc <5"
@@ -40,6 +43,7 @@
   "files": [
     "lib",
     "runtime",
+    "presets",
     "cordis.patch.yml",
     "README.md",
     "HELP-0.6.md",
@@ -54,7 +58,6 @@
     "client": {
       "platform": "web",
       "inject": [
-        "@deepseek-ai/dsh-client-runtime",
         "@deepseek-ai/dsh-client-ui-slots"
       ],
       "external": [

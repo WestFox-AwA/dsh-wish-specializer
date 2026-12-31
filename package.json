@@ -15,11 +15,14 @@
     "./check": {
       "default": "./po06/lib/wish-check.js"
     },
+    "./executor": {
+      "default": "./po06/lib/wish-executor.js"
+    },
     "./cordis.patch.yml": "./po06/cordis.patch.yml",
     "./package.json": "./package.json"
   },
   "engines": {
-    "dsh": ">=0.2.2-rc.1"
+    "dsh": ">=0.2.2-rc.1 <0.5.0"
   },
   "peerDependencies": {
     "cordis": ">=4.0.0-rc <5"
@@ -48,7 +51,6 @@
     "client": {
       "platform": "web",
       "inject": [
-        "@deepseek-ai/dsh-client-runtime",
         "@deepseek-ai/dsh-client-ui-slots"
       ],
       "external": [

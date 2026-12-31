@@ -7,7 +7,8 @@
 //      而人要的是**随手拨**（0.5 的形态）。
 //   ② `shell.overlay`           —— 详情浮层槽（本轮**未动**：仍是占位注册；详情面板本体
 //      由 ① 末尾那颗「详情」按钮打开——和换挂载点之前是同一个组件里的同一块面板）
-//   ③ `settings.plugins.tab`    —— 设置页里的一页（同一套控制表单，便于从设置进入）
+//   ③ `settings.section`        —— 设置页里的一页（同一套控制表单，便于从设置进入；
+//      DSH 0.3 起旧的 `settings.plugins.tab` 槽已删除，`settings.section` 是 0.2.2–0.4 都有的入口）
 //
 // 三条从 0.5 的真实事故里学来的纪律（照抄，不重犯）：
 //   · **单例闸门**：HMR 会重新求值本文件，旧实例的监听若没回收就会"替新实例干活"
@@ -5732,23 +5733,23 @@ const useStatus = (sessionId) => usePoll(React.useCallback(
        */
       const mounts = {}
       const remounts = {}
-      const attach = (slot, id, order, Component) => {
+      const attach = (slot, id, order, Component, extra) => {
         if (!isLive()) return null
         if (typeof mounts[slot] === 'function') { try { mounts[slot]() } catch (e) { /* noop */ } mounts[slot] = null }
-        const register = () => ctx.slots.register({ name: slot, id, order }, Component)
+        const register = () => ctx.slots.register({ name: slot, id, order, ...(extra || {}) }, Component)
         mounts[slot] = (typeof ctx.slots.inject === 'function') ? ctx.slots.inject(slot, register) : register()
         return mounts[slot]
       }
-      const mount = (slot, id, order, Component) => {
+      const mount = (slot, id, order, Component, extra) => {
         try {
-          attach(slot, id, order, Component)                     // ← 立刻注册（这一行曾经缺失）
+          attach(slot, id, order, Component, extra)              // ← 立刻注册（这一行曾经缺失）
         } catch (e) {
           rollbackActiveToken()                                  // 不许留下「有身份、没界面」的实例
           try { console.error('[po06] mount failed:', slot, e) } catch (err) { /* noop */ }
           return null
         }
         own(() => { if (typeof mounts[slot] === 'function') { try { mounts[slot]() } catch (e) { /* noop */ } } })
-        remounts[slot] = () => attach(slot, id, order, Component)  // 供自愈重挂
+        remounts[slot] = () => attach(slot, id, order, Component, extra)  // 供自愈重挂
         return remounts[slot]
       }
       /**
@@ -5788,7 +5789,11 @@ const useStatus = (sessionId) => usePoll(React.useCallback(
         : ControlBar(props)
       mount('conversation.input.left', 'prompt-optimizer', 20, ControlBarSafe)
       mount('shell.overlay', NS + '-panel', 40, () => null)   // 面板本体在控件栏里渲染；这一条保证浮层槽可用
-      mount('settings.plugins.tab', NS, 40, SettingsTab)
+      // DSH 0.3/0.4 删除了 settings.plugins.tab；settings.section 在 0.2.2–0.4 都存在，
+      // 官方迁移指引也是把内置插件页的 tab 改为 settings.section 页面。
+      mount('settings.section', NS, 40, SettingsTab, {
+        label: () => L('许愿特化器', 'Wish Specializer'),
+      })
       // ⑤ 「本次注入」卡片：挂宿主的 **commandview** 子槽（按命令名分发，/vmake 同款机制）。
       //    行锚是宿主已知的 command/run + command/done 事件（插件写安全），正文来自插件内存。
       mountKeyed('conversation.chat.commandview', INJECTION_COMMAND, InjectionCommandCard)

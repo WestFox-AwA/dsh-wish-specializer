@@ -102,6 +102,7 @@ dsh --profile po061
 |---|---|
 | Help text (same source as the panel's `?`) | [`po06/HELP-0.6.en.md`](po06/HELP-0.6.en.md) |
 | Install / self-check / troubleshooting | [`po06/README.md`](po06/README.md) |
+| DSH version compatibility (0.2.2–0.4.x) | [`docs/DSH-VERSION-COMPAT.md`](docs/DSH-VERSION-COMPAT.md) |
 | Changelog | [`CHANGELOG.md`](CHANGELOG.md) |
 | Historical acceptance checklist | [Legacy checklist](docs/legacy/po06-HUMAN-TEST.md) (not current acceptance) |
 | Release procedure | [`docs/RELEASING.md`](docs/RELEASING.md) |
@@ -111,7 +112,7 @@ dsh --profile po061
 
 - Current: **v0.9.4**; previous stable: v0.9.3
 - All suites: `node po06/scripts/run-suites.mjs`; release gate: `node po06/scripts/check-release.mjs`
-- Compatibility: requires `DSH 0.2.2-rc.1` or later; this preset fix was checked on Desktop `DSH 0.2.2-rc.5`
+- Compatibility: `DSH >=0.2.2-rc.1 <0.5.0`; checked on 0.2.2-rc.5, 0.3.0-rc.5 and 0.4.0-rc.1 — see [version compatibility](docs/DSH-VERSION-COMPAT.md)
 - Author: 啃轮胎的西狐 · QQ group **1121399051** (announcements / install help)
 
 ## License
