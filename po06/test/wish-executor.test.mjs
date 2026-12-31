@@ -5,6 +5,7 @@ import {
   PTC_ONLY_SECTION,
   PTC_SDK_SECTION,
   TOP_LEVEL_ONLY_CODE,
+  chooseWishExecutorApi,
   hybridPtcInstruction,
   createWishHybridExecutor,
   createTopLevelOnlyGuard,
@@ -151,6 +152,14 @@ test('a changed PTC section contract fails loudly instead of silently regressing
     () => createWishHybridExecutor({ ptc: { ...noSections, sections: [{ name: PTC_ONLY_SECTION, text: '' }] }, native }),
     /tools:sdk/,
   )
+})
+
+test('chooses the DSH tool API generation from the service shape', () => {
+  assert.equal(chooseWishExecutorApi({ setRoot() {}, setExecutor() {} }), 'registry', '0.3/0.4 的 setRoot 优先')
+  assert.equal(chooseWishExecutorApi({ setRoot() {} }), 'registry')
+  assert.equal(chooseWishExecutorApi({ setExecutor() {} }), 'executor', '0.2.2 走 setExecutor')
+  assert.equal(chooseWishExecutorApi({}), 'unsupported')
+  assert.equal(chooseWishExecutorApi(null), 'unsupported')
 })
 
 test('mountWishHybridExecutor wires the PTC config, the executor, and the nested-ask guard', () => {

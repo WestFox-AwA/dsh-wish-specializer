@@ -11,6 +11,20 @@ export const PTC_SDK_SECTION = 'tools:sdk'
 export const TOP_LEVEL_ONLY_CODE = 'WISH_TOP_LEVEL_ONLY'
 const RUN_CODE = 'run_code'
 
+/**
+ * Select the executor API generation at runtime:
+ *  - 0.2.2 and earlier expose ToolsService.setExecutor();
+ *  - 0.3/0.4 (since 0.2.3-alpha.2) expose the root-registry ToolsService.setRoot().
+ * Returning `unsupported` makes the plugin fail loudly instead of loading silently without a root.
+ * @param {object|undefined} tools
+ * @returns {'registry'|'executor'|'unsupported'}
+ */
+export function chooseWishExecutorApi(tools) {
+  if (tools && typeof tools.setRoot === 'function') return 'registry'
+  if (tools && typeof tools.setExecutor === 'function') return 'executor'
+  return 'unsupported'
+}
+
 function codeList(names) {
   if (names.length === 1) return '`' + names[0] + '`'
   return names.slice(0, -1).map(name => '`' + name + '`').join(', ') + ' and `' + names[names.length - 1] + '`'

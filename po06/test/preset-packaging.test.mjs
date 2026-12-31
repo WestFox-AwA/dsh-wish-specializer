@@ -83,7 +83,16 @@ test('bundle 与预设片段都挂上 Wish 混合执行器（提问顶层直调�
   }
 })
 
-test('根薄壳与发布包都导出 ./executor，且插件入口指向宿主 PTC/原生执行器', () => {
+test('bundle 与预设片段不再引用 DSH 0.4 已移除的 workflow/ralph 行', () => {
+  for (const rel of ['po06/cordis.patch.yml', 'po06/presets/wish.patch.yml']) {
+    const text = readFileSync(join(ROOT, rel), 'utf8')
+    for (const gone of ['workflow-ptc', 'tool-workflow', 'tool-ralph', 'workflowEngine']) {
+      assert.ok(!text.includes(gone), rel + ' 不能再引用 ' + gone)
+    }
+  }
+})
+
+test('根薄壳与发布包都导出 ./executor，且插件入口按宿主 API 选择执行器', () => {
   const targets = [
     ['package.json', './po06/lib/wish-executor.js'],
     ['po06/package.json', './lib/wish-executor.js'],
@@ -94,18 +103,20 @@ test('根薄壳与发布包都导出 ./executor，且插件入口指向宿主 PT
     assert.ok(exported, rel + ' 必须导出 ./executor')
     assert.equal(exported.default || exported, target)
   }
-  for (const rel of ['po06/lib/wish-executor.js', 'po06/lib/wish-executor-core.js']) {
+  for (const rel of ['po06/lib/wish-executor.js', 'po06/lib/wish-executor-core.js', 'po06/lib/wish-registry-core.js']) {
     assert.ok(existsSync(join(ROOT, rel)), rel + ' 必须存在')
   }
   const plugin = readFileSync(join(ROOT, 'po06', 'lib', 'wish-executor.js'), 'utf8')
   assert.match(plugin, /@deepseek-ai\/dsh-tool-executor-ptc/)
   assert.match(plugin, /@deepseek-ai\/dsh-tool-executor-native/)
-  assert.match(plugin, /setExecutor|mountWishHybridExecutor/)
+  assert.match(plugin, /@deepseek-ai\/dsh-tool-registry-ptc/)
+  assert.match(plugin, /@deepseek-ai\/dsh-tool-registry-native/)
+  assert.match(plugin, /chooseWishExecutorApi/)
 })
 
 test('发布包声明 DSH 兼容下限并与根薄壳同步', () => {
   const pkg = JSON.parse(readFileSync(join(ROOT, 'po06', 'package.json'), 'utf8'))
   const root = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'))
-  assert.equal(pkg.engines?.dsh, '>=0.2.2-rc.1', '发布包需声明 DSH 0.2.2-rc.1 起的客户端契约')
+  assert.equal(pkg.engines?.dsh, '>=0.2.2-rc.1 <0.5.0', '发布包需声明 DSH 0.2.2-rc.1 至 0.4.x 的契约；0.5 起未验证')
   assert.equal(root.engines?.dsh, pkg.engines.dsh, '根薄壳与 po06 真源的 engines.dsh 必须一致')
 })

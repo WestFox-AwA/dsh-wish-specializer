@@ -30,7 +30,7 @@
     "./package.json": "./package.json"
   },
   "engines": {
-    "dsh": ">=0.2.2-rc.1"
+    "dsh": ">=0.2.2-rc.1 <0.5.0"
   },
   "peerDependencies": {
     "cordis": ">=4.0.0-rc <5"
@@ -58,7 +58,6 @@
     "client": {
       "platform": "web",
       "inject": [
-        "@deepseek-ai/dsh-client-runtime",
         "@deepseek-ai/dsh-client-ui-slots"
       ],
       "external": [

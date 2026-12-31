@@ -124,6 +124,7 @@ dsh --profile po061
 |---|---|
 | 使用帮助（面板里的 `?` 同源） | [`po06/HELP-0.6.md`](po06/HELP-0.6.md) |
 | 详细安装 / 自检 / 排障 | [`po06/README.md`](po06/README.md) |
+| DSH 版本兼容（0.2.2–0.4.x） | [`docs/DSH-VERSION-COMPAT.md`](docs/DSH-VERSION-COMPAT.md) |
 | 更新日志 | [`CHANGELOG.md`](CHANGELOG.md) |
 | 历史人工验收清单 | [旧版清单](docs/legacy/po06-HUMAN-TEST.md)（不代表当前验收） |
 | 发版规程 | [`docs/RELEASING.md`](docs/RELEASING.md) |
@@ -133,7 +134,7 @@ dsh --profile po061
 
 - 当前：**v0.9.4**；上一个稳定版：v0.9.3
 - 全部套件：`node po06/scripts/run-suites.mjs`；发版门：`node po06/scripts/check-release.mjs`
-- 兼容：最低安装要求 `DSH 0.2.2-rc.1`；本次预设修复以 `DSH 0.2.2-rc.5` 桌面端为准
+- 兼容：`DSH >=0.2.2-rc.1 <0.5.0`；已核对 0.2.2-rc.5 / 0.3.0-rc.5 / 0.4.0-rc.1，见 [版本兼容矩阵](docs/DSH-VERSION-COMPAT.md)
 - 作者：啃轮胎的西狐 · 💬 QQ 群 **1121399051**（版本公告 / 安装帮助）
 
 ## 许可

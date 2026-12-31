@@ -20,7 +20,7 @@ test('ask_user_question keeps blocking wait semantics',()=>{
  assert.doesNotMatch(text,/mode: timed/)
 })
 test('the narrowed surface is exactly the declared set',()=>{
- const expected=['skill-filesystem','tool-skill','tool-subagent-codex','tool-subagent-claude-code','workflow-ptc','tool-workflow','tool-ralph','tool-plugin-manager']
+ const expected=['skill-filesystem','tool-skill','tool-subagent-codex','tool-subagent-claude-code','tool-plugin-manager']
  assert.deepEqual(disabled.slice().sort(),expected.slice().sort())
 })
 test('goals and web stay available — they are not the experiment',()=>{
@@ -35,8 +35,12 @@ test('the preset mounts our acceptance tool',()=>{
  assert.match(text,/id: tool-wish-check/)
  assert.match(text,/'@dsh-external\/dsh-wish-specializer\/check'/)
 })
-test('nothing is deleted from the composition, only disabled',()=>{
+test('required rows stay in the composition',()=>{
  const ids=[...text.matchAll(/- id: (\S+)/g)].map(m=>m[1]).filter(id=>!id.startsWith('preset-'))
  for(const must of ['persona','tool-bash','tool-fs','tool-pwsh','tool-ask-user','tool-todo','present','delegation'])
   assert.ok(ids.includes(must),must+' 仍然在组合里')
+})
+test('removed workflow/ralph plugins and workflowEngine isolation are gone',()=>{
+ for(const gone of ['workflow-ptc','tool-workflow','tool-ralph','workflowEngine'])
+  assert.ok(!text.includes(gone),gone+' 已不在 DSH 0.4 中，Wish 预设不能再引用')
 })
